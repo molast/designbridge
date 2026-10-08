@@ -1,6 +1,6 @@
 [package]
 name = "designbridge"
-version = "0.1.8"
+version = "0.1.9"
 description = "DesignBridge desktop application"
 authors = ["you"]
 edition = "2021"
