@@ -457,6 +457,7 @@
             CapturedDesign {
                 id: "design".to_string(),
                 name: "Design".to_string(),
+                group_id: None,
                 width: Some(100.0),
                 height: Some(100.0),
                 coordinate_space: None,
@@ -570,12 +571,18 @@
     }
 
     #[test]
-    fn treats_bare_image_links_as_single_pages_but_sets_as_collections() {
+    fn treats_explicit_image_links_as_single_pages_but_sets_as_collections() {
         let page = lanhu_url(
-            "https://lanhuapp.com/web/#/item/project/detailDetach?pid=project&image_id=design",
+            "https://lanhuapp.com/web/#/item/project/detailDetach?pid=project&image_id=design&type=image",
         )
         .unwrap();
         assert!(lanhu_route(&page).single_page);
+
+        let bare = lanhu_url(
+            "https://lanhuapp.com/web/#/item/project/detailDetach?pid=project&image_id=design",
+        )
+        .unwrap();
+        assert!(!lanhu_route(&bare).single_page);
 
         let set = lanhu_url(
             "https://lanhuapp.com/web/#/item/project/detailDetach?pid=project&image_id=design&type=set",

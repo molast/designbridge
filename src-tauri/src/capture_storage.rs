@@ -488,3 +488,48 @@ pub(crate) async fn clear_saved_design_cache(
     }
     Ok(cleared_pages)
 }
+
+#[tauri::command]
+pub(crate) async fn clear_all_saved_pages(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, CaptureRuntime>,
+) -> Result<usize, String> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法确定应用数据目录：{error}"))?
+        .join("captures");
+    let _file_guard = runtime.file_ops.lock().await;
+    let mut entries = match tokio::fs::read_dir(&root).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(format!("无法读取抓取历史：{error}")),
+    };
+    let mut deleted_pages = 0usize;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| format!("无法读取抓取历史：{error}"))?
+    {
+        if !entry
+            .file_type()
+            .await
+            .map_err(|error| format!("无法检查抓取记录：{error}"))?
+            .is_dir()
+        {
+            continue;
+        }
+        let directory = entry.path();
+        let metadata_path = directory.join("capture.json");
+        if let Ok(bytes) = tokio::fs::read(&metadata_path).await {
+            if let Ok(capture) = serde_json::from_slice::<CaptureResult>(&bytes) {
+                deleted_pages += capture.designs.len();
+                mark_capture_cancelled(&runtime, &capture.capture_id);
+            }
+        }
+        tokio::fs::remove_dir_all(&directory)
+            .await
+            .map_err(|error| format!("无法删除页面目录：{error}"))?;
+    }
+    Ok(deleted_pages)
+}

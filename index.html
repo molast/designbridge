@@ -39,14 +39,15 @@
               required
             />
             <div class="capture-method" role="radiogroup" aria-label="抓取方式">
-              <button class="is-active" data-capture-method="browser" type="button" role="radio" aria-checked="true">
+              <button class="is-active" data-capture-method="webview" type="button" role="radio" aria-checked="true">
+                内置浏览器
+              </button>
+              <button data-capture-method="browser" type="button" role="radio" aria-checked="false">
                 <span>浏览器插件</span>
+                <em class="capture-method-beta">BETA</em>
                 <small class="browser-connection-state is-checking" id="browser-connection-state" aria-live="polite">
                   检测中
                 </small>
-              </button>
-              <button data-capture-method="webview" type="button" role="radio" aria-checked="false">
-                内置浏览器
               </button>
             </div>
             <button class="primary-button" id="capture-button" type="submit">开始抓取</button>
@@ -63,8 +64,8 @@
           <button class="secondary-button plugin-install-button" id="install-plugin-button" type="button">
             安装 Codex 插件
           </button>
-          <button class="secondary-button" id="clear-cache-button" type="button">清除缓存</button>
-          <div class="progress-panel hidden" id="progress-panel" aria-live="polite">
+          <button class="secondary-button" id="clear-cache-button" type="button">清除所有页面</button>
+          <div class="progress-panel hidden" id="progress-panel" role="button" tabindex="0" aria-live="polite" aria-expanded="false" aria-controls="status-log-panel">
             <div class="progress-copy">
               <span id="progress-message">正在连接蓝湖…</span>
               <span id="progress-value">0%</span>
@@ -73,9 +74,13 @@
               <div class="progress-bar" id="progress-bar"></div>
             </div>
           </div>
-          <div class="app-status success" id="app-status">
+          <button class="app-status success" id="app-status" type="button" aria-expanded="false" aria-controls="status-log-panel">
             <span class="status-dot"></span>
             <span>就绪</span>
+          </button>
+          <div class="status-log-panel hidden" id="status-log-panel" role="log" aria-label="运行日志">
+            <div class="status-log-heading"><strong>运行日志</strong><button id="clear-status-log" type="button">清空</button></div>
+            <div class="status-log-list" id="status-log-list"></div>
           </div>
         </div>
       </header>
@@ -89,6 +94,7 @@
                   <span class="sr-only">筛选页面</span>
                   <input id="page-filter-input" type="search" placeholder="筛选页面" autocomplete="off" />
                 </label>
+                <button class="page-list-mode" id="page-list-mode" type="button" aria-label="切换到分组视图" title="切换到分组视图"></button>
                 <button class="page-list-refresh" id="page-list-refresh" type="button" aria-label="刷新页面列表" title="刷新页面列表"></button>
               </div>
               <button class="page-list-heading" id="page-list-toggle" type="button" aria-expanded="true">
@@ -187,11 +193,11 @@
     >
       <div class="confirm-dialog-content">
         <h2 id="browser-extension-title">还需在浏览器中确认</h2>
-        <p>客户端侧已经安装完成。浏览器要求你亲自在扩展管理页确认加载，DesignBridge 无法跳过这一步。</p>
+        <p>客户端侧已经安装完成。Chrome 要求你亲自在扩展管理页确认加载，DesignBridge 无法代替浏览器确认系统文件窗口。</p>
         <ol class="browser-extension-steps">
           <li>选择你使用的浏览器，点击“打开扩展管理页”。</li>
           <li>首次安装请开启“开发者模式”并加载扩展目录；客户端更新扩展后，点击扩展卡片上的“重新加载”。</li>
-          <li>选择下面的扩展目录，并在浏览器的目录选择窗口中确认。</li>
+          <li>点击“复制扩展目录”，在浏览器的目录选择窗口中粘贴并确认这个目录。</li>
           <li>保持 DesignBridge 客户端开启，在客户端粘贴蓝湖链接并点击“开始抓取”。</li>
         </ol>
         <div class="browser-extension-browser-row">
@@ -209,6 +215,7 @@
           <div>
             <dt>扩展目录</dt>
             <dd id="browser-extension-path"></dd>
+            <button class="secondary-button browser-extension-copy-path" id="copy-browser-extension-path-button" type="button">复制扩展目录</button>
           </div>
           <div>
             <dt>通信配置</dt>

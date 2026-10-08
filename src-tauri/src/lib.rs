@@ -79,6 +79,7 @@ struct CaptureRuntimeInner {
     sources: HashMap<String, String>,
     chunks: HashMap<String, ChunkAccumulator>,
     browser_heartbeats: HashMap<String, BrowserHeartbeat>,
+    design_downloads: HashSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +102,8 @@ struct LanhuProjectPayload {
     project_name: String,
     designs: Vec<LanhuDesignPayload>,
     #[serde(default)]
+    raw_metadata: Vec<serde_json::Value>,
+    #[serde(default)]
     slices: Vec<LanhuSlicePayload>,
     #[serde(default)]
     layers: Vec<InspectableLayer>,
@@ -111,6 +114,8 @@ struct LanhuProjectPayload {
 struct LanhuDesignPayload {
     id: String,
     name: String,
+    #[serde(default)]
+    group_id: Option<String>,
     width: Option<f64>,
     height: Option<f64>,
     #[serde(default)]
@@ -237,6 +242,13 @@ struct DeleteSavedDesignsRequest {
     design_ids: Vec<String>,
     #[serde(default)]
     delete_capture: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadSavedDesignsRequest {
+    capture_id: String,
+    design_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -423,12 +435,6 @@ fn lanhu_route(url: &Url) -> LanhuRoute {
             }
             _ => {}
         }
-    }
-    if route.image_id.is_some()
-        && route.child.is_none()
-        && !matches!(route.link_type.as_deref(), Some("set" | "sectionImageChange"))
-    {
-        route.single_page = true;
     }
     route
 }
@@ -1133,6 +1139,12 @@ fn mark_capture_cancelled(runtime: &CaptureRuntime, capture_id: &str) {
     }
 }
 
+fn clear_capture_cancelled(runtime: &CaptureRuntime, capture_id: &str) {
+    if let Ok(mut inner) = runtime.inner.lock() {
+        inner.cancelled.remove(capture_id);
+    }
+}
+
 fn handle_message(
     app: tauri::AppHandle,
     window: WebviewWindow,
@@ -1158,8 +1170,8 @@ fn handle_message(
             emit_progress(
                 &app,
                 &expected_capture_id,
-                "download",
-                &format!("已读取 {} 个画板，开始下载原图…", project.designs.len()),
+                "parse",
+                &format!("已读取 {} 个画板，正在整理页面元数据…", project.designs.len()),
                 35,
             );
             let _ = window.close();
@@ -1314,6 +1326,7 @@ fn lanhu_http_client(cookie: &str, auth_token: &str) -> Result<Client, String> {
 
     Client::builder()
         .default_headers(headers)
+        .timeout(Duration::from_secs(45))
         .redirect(Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.error("too many redirects");
@@ -1459,7 +1472,8 @@ async fn fetch_lanhu_project(
     let client = lanhu_http_client(cookie, auth_token)?;
     let endpoint = api_url(route)?;
     let response = request_lanhu_json(&client, endpoint).await?;
-    let mut project = project_from_response(&response, route, source_url)?;
+    let mut raw_metadata = vec![response.clone()];
+    let mut project = project_from_response(&response, route, source_url, None)?;
 
     // The image endpoint is needed for the selected page's layers, while the
     // project endpoint gives us sibling page metadata without downloading
@@ -1469,26 +1483,15 @@ async fn fetch_lanhu_project(
     // pointing at one page. Always request the project image list so sibling
     // pages are available in that case as well.
     if route.image_id.is_some() && !route.single_page {
+        // Read the complete project metadata first. Filtering by `child` here
+        // loses the hierarchy needed to group pages after the response is
+        // parsed, and some Lanhu links use `child` for the selected page.
         let mut pages_route = route.clone();
         pages_route.image_id = None;
-        let mut pages_project = request_lanhu_json(&client, api_url(&pages_route)?).await
-            .ok()
-            .and_then(|response| project_from_response(&response, &pages_route, source_url).ok());
-        // Some Lanhu responses scope the child route to one page. Retry the
-        // project-wide list without child only when the first result is empty
-        // or single-page, preserving the normal child-scoped result otherwise.
-        if pages_project.as_ref().map(|value| value.designs.len()).unwrap_or(0) <= 1 {
-            let mut broad_pages_route = pages_route.clone();
-            broad_pages_route.child = None;
-            if let Ok(response) = request_lanhu_json(&client, api_url(&broad_pages_route)?).await {
-                if let Ok(candidate) = project_from_response(&response, &broad_pages_route, source_url) {
-                    if candidate.designs.len() > pages_project.as_ref().map(|value| value.designs.len()).unwrap_or(0) {
-                        pages_project = Some(candidate);
-                    }
-                }
-            }
-        }
-        if let Some(pages_project) = pages_project {
+        pages_route.child = None;
+        if let Ok(response) = request_lanhu_json(&client, api_url(&pages_route)?).await {
+            raw_metadata.push(response.clone());
+            if let Ok(pages_project) = project_from_response(&response, &pages_route, source_url, None) {
             let selected_id = route.image_id.as_deref().unwrap_or_default();
             let selected_design = project.designs.into_iter().find(|design| design.id == selected_id);
             let mut designs = pages_project.designs;
@@ -1500,6 +1503,7 @@ async fn fetch_lanhu_project(
                 designs.insert(0, selected_design);
             }
             project.designs = designs;
+            }
         }
     }
 
@@ -1523,6 +1527,7 @@ async fn fetch_lanhu_project(
             lanhu_http_client("", "")?
         };
         let design_json = request_lanhu_json(&json_client, json_url).await?;
+        raw_metadata.push(design_json.clone());
         if let (Some(design), Some(coordinate_space)) = (
             project.designs.first_mut(),
             android_coordinate_space(&design_json),
@@ -1534,6 +1539,8 @@ async fn fetch_lanhu_project(
         link_slices_to_layers(&mut project.layers, &project.slices);
         align_layer_bound_comments(&mut project.designs, &project.layers);
     }
+
+    project.raw_metadata = raw_metadata;
 
     if project.slices.is_empty() {
         emit_progress(
@@ -1572,7 +1579,11 @@ async fn fetch_and_persist_lanhu(
     let source = take_source(&app.state::<CaptureRuntime>(), capture_id)
         .unwrap_or_else(|| source_url.to_string());
     let _ = window.close();
-    persist_project(app, capture_id, &source, project).await
+    let result = persist_project(app, capture_id, &source, project).await?;
+    if route.single_page {
+        persist_page_into_collection(app, &result).await?;
+    }
+    Ok(result)
 }
 
 async fn fetch_and_persist_browser_lanhu(
@@ -1587,7 +1598,67 @@ async fn fetch_and_persist_browser_lanhu(
         fetch_lanhu_project(app, capture_id, source_url, route, cookie, auth_token).await?;
     let source = take_source(&app.state::<CaptureRuntime>(), capture_id)
         .unwrap_or_else(|| source_url.to_string());
-    persist_project(app, capture_id, &source, project).await
+    let result = persist_project(app, capture_id, &source, project).await?;
+    if route.single_page {
+        persist_page_into_collection(app, &result).await?;
+    }
+    Ok(result)
+}
+
+async fn persist_page_into_collection(app: &tauri::AppHandle, page: &CaptureResult) -> Result<(), String> {
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法确定应用数据目录：{error}"))?
+        .join("captures");
+    let mut entries = tokio::fs::read_dir(&root)
+        .await
+        .map_err(|error| format!("无法读取抓取历史：{error}"))?;
+    let page_design = page.designs.first().cloned();
+    let Some(page_design) = page_design else { return Ok(()); };
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| format!("无法读取抓取历史：{error}"))?
+    {
+        let directory = entry.path();
+        let metadata_path = directory.join("capture.json");
+        let Ok(bytes) = tokio::fs::read(&metadata_path).await else { continue; };
+        let Ok(mut collection) = serde_json::from_slice::<CaptureResult>(&bytes) else { continue; };
+        if collection.capture_id == page.capture_id
+            || collection.project_id != page.project_id
+            || Url::parse(&collection.source_url).ok().is_some_and(|url| lanhu_route(&url).single_page)
+        {
+            continue;
+        }
+        let Some(existing) = collection.designs.iter_mut().find(|design| design.id == page_design.id) else {
+            continue;
+        };
+        existing.name = page_design.name.clone();
+        existing.width = page_design.width;
+        existing.height = page_design.height;
+        existing.coordinate_space = page_design.coordinate_space.clone().or(existing.coordinate_space.clone());
+        existing.update_time = page_design.update_time.clone().or(existing.update_time.clone());
+        existing.has_comment = page_design.has_comment;
+        existing.comments = page_design.comments.clone();
+        existing.remote_url = page_design.remote_url.clone();
+        existing.local_path = page_design.local_path.clone().or(existing.local_path.clone());
+        existing.error = page_design.error.clone();
+        if !page_design.layers.is_empty() { existing.layers = page_design.layers.clone(); }
+        if !page_design.slices.is_empty() { existing.slices = page_design.slices.clone(); }
+        existing.slice_downloaded_count = page_design.slice_downloaded_count;
+        existing.slice_failed_count = page_design.slice_failed_count;
+        existing.slice_total_count = page_design.slice_total_count;
+        existing.slices_complete = page_design.slices_complete;
+        collection.raw_metadata.extend(page.raw_metadata.clone());
+        let metadata = serde_json::to_vec_pretty(&collection)
+            .map_err(|error| format!("无法生成项目元数据：{error}"))?;
+        tokio::fs::write(metadata_path, metadata)
+            .await
+            .map_err(|error| format!("无法保存项目元数据：{error}"))?;
+        break;
+    }
+    Ok(())
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -1605,6 +1676,12 @@ fn sanitize_filename(name: &str) -> String {
     } else {
         value.chars().take(80).collect()
     }
+}
+
+fn design_output_dir(capture_dir: &Path, design_id: &str) -> PathBuf {
+    capture_dir
+        .join("pages")
+        .join(sanitize_filename(design_id))
 }
 
 fn extension_for(content_type: Option<&header::HeaderValue>, url: &Url) -> &'static str {
@@ -1691,6 +1768,10 @@ async fn download_design(
         sanitize_filename(&captured.name),
         extension
     );
+    if let Err(error) = tokio::fs::create_dir_all(output_dir).await {
+        captured.error = Some(format!("无法创建页面资源目录：{error}"));
+        return captured;
+    }
     let file_path = output_dir.join(file_name);
     match tokio::fs::write(&file_path, bytes).await {
         Ok(()) => captured.local_path = Some(file_path.to_string_lossy().into_owned()),
@@ -1704,6 +1785,7 @@ fn captured_design_metadata(design: &LanhuDesignPayload) -> CapturedDesign {
     CapturedDesign {
         id: design.id.clone(),
         name: design.name.clone(),
+        group_id: design.group_id.clone(),
         width: design.width,
         height: design.height,
         coordinate_space: design.coordinate_space.clone(),
@@ -1724,6 +1806,42 @@ fn captured_design_metadata(design: &LanhuDesignPayload) -> CapturedDesign {
 
 fn failed_design_count(designs: &[CapturedDesign]) -> usize {
     designs.iter().filter(|design| design.error.is_some()).count()
+}
+
+fn hydrate_capture_design_groups(capture: &mut CaptureResult) {
+    let mut roots = HashMap::<String, String>::new();
+    for raw in &capture.raw_metadata {
+        let Some(images) = raw
+            .get("data")
+            .and_then(|data| data.get("images"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        for image in images {
+            let Some(root_id) = image
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            let Some(group) = image.get("group").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            if group.is_empty() {
+                continue;
+            }
+            roots.insert(root_id.to_string(), root_id.to_string());
+            for child in group.iter().filter_map(serde_json::Value::as_str) {
+                roots.insert(child.to_string(), root_id.to_string());
+            }
+        }
+    }
+    for design in &mut capture.designs {
+        if let Some(group_id) = roots.get(&design.id) {
+            design.group_id = Some(group_id.clone());
+        }
+    }
 }
 
 fn normalize_legacy_layer_radius(layers: &mut [InspectableLayer]) {
@@ -1885,8 +2003,16 @@ async fn download_slices_in_background(
         if capture_cancelled(&app.state::<CaptureRuntime>(), &result.capture_id) {
             return;
         }
-        if let Some(captured) =
-            download_slice(&app, &result.capture_id, &client, &output_dir, index, slice).await
+        let design_dir = design_output_dir(&output_dir, &design_id);
+        if let Some(captured) = download_slice(
+            &app,
+            &result.capture_id,
+            &client,
+            &design_dir,
+            index,
+            slice,
+        )
+        .await
         {
             slices.push(captured);
         }
@@ -1921,6 +2047,14 @@ async fn download_slices_in_background(
 
     match write_capture_metadata(&app, &result.capture_id, &output_dir, &result).await {
         Ok(true) => {
+            if Url::parse(&result.source_url)
+                .ok()
+                .is_some_and(|url| lanhu_route(&url).single_page)
+            {
+                if let Err(error) = persist_page_into_collection(&app, &result).await {
+                    eprintln!("failed to persist page slices into collection: {error}");
+                }
+            }
             let _ = app.emit("capture-updated", result);
         }
         Ok(false) => {}
@@ -1940,6 +2074,7 @@ async fn persist_project(
         project_id,
         project_name,
         designs: pending_designs,
+        raw_metadata,
         slices: pending_slices,
         layers,
     } = project;
@@ -1978,35 +2113,19 @@ async fn persist_project(
         .build()
         .map_err(|error| format!("无法创建下载客户端：{error}"))?;
 
-    let total = pending_designs.len();
-    let mut designs = Vec::with_capacity(total);
-    let lazy_pages = total > 1;
-    for (index, design) in pending_designs.into_iter().enumerate() {
-        let captured = if lazy_pages && index > 0 {
-            captured_design_metadata(&design)
-        } else {
-            download_design(&client, &output_dir, index, design).await
-        };
-        designs.push(captured);
-        let progress = (index + 1)
-            .checked_mul(58)
-            .and_then(|value| value.checked_div(total))
-            .map_or(90, |value| 35 + value as u8);
-        emit_progress(
-            app,
-            capture_id,
-            "download",
-            &format!("{}画板 {}/{}", if lazy_pages && index > 0 { "已读取" } else { "正在下载" }, index + 1, total),
-            progress,
-        );
-    }
-
-    let downloaded_count = designs
+    let mut designs = pending_designs
         .iter()
-        .filter(|design| design.local_path.is_some())
-        .count();
-    // Pages after the first one are intentionally metadata-only for multi-page
-    // captures and are loaded on demand. They are not failed downloads.
+        .map(captured_design_metadata)
+        .collect::<Vec<_>>();
+    // A single-page capture must persist its bitmap as well as its metadata.
+    // Otherwise selecting the completed capture starts another capture forever.
+    if Url::parse(source_url).ok().is_some_and(|url| lanhu_route(&url).single_page) {
+        if let Some(primary) = pending_designs.into_iter().next() {
+            let design_dir = design_output_dir(&output_dir, &primary.id);
+            designs[0] = download_design(&client, &design_dir, 0, primary).await;
+        }
+    }
+    let downloaded_count = designs.iter().filter(|design| design.local_path.is_some()).count();
     let failed_count = failed_design_count(&designs);
     let slice_total_count = pending_slices.len();
     let primary_design_id = designs.first().map(|design| design.id.clone());
@@ -2032,6 +2151,7 @@ async fn persist_project(
         downloaded_count,
         failed_count,
         designs,
+        raw_metadata,
         slices: Vec::new(),
         slice_downloaded_count: 0,
         slice_failed_count: 0,
@@ -2042,18 +2162,7 @@ async fn persist_project(
 
     write_capture_metadata(app, capture_id, &output_dir, &result).await?;
 
-    if slice_total_count == 0 {
-        emit_progress(app, capture_id, "complete", "设计稿和图层已就绪", 100);
-    } else {
-        emit_progress(
-            app,
-            capture_id,
-            "slices",
-            &format!("正在下载切图 0/{slice_total_count}"),
-            0,
-        );
-    }
-    if slice_total_count > 0 {
+    if !pending_slices.is_empty() {
         tauri::async_runtime::spawn(download_slices_in_background(
             app.clone(),
             client,
@@ -2064,6 +2173,116 @@ async fn persist_project(
         ));
     }
     Ok(result)
+}
+
+#[tauri::command]
+async fn download_saved_designs(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, CaptureRuntime>,
+    request: DownloadSavedDesignsRequest,
+) -> Result<usize, String> {
+    if request.capture_id.is_empty() || request.design_ids.is_empty() {
+        return Err("无效的页面下载请求".to_string());
+    }
+    clear_capture_cancelled(&runtime, &request.capture_id);
+    let root = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法确定应用数据目录：{error}"))?
+        .join("captures");
+    let mut entries = tokio::fs::read_dir(&root)
+        .await
+        .map_err(|error| format!("无法读取抓取历史：{error}"))?;
+    let mut output_dir = None;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| format!("无法读取抓取历史：{error}"))?
+    {
+        if entry.file_name().to_string_lossy().starts_with(&request.capture_id) {
+            output_dir = Some(entry.path());
+            break;
+        }
+    }
+    let output_dir = output_dir.ok_or_else(|| "找不到抓取记录目录".to_string())?;
+    let metadata_path = output_dir.join("capture.json");
+    let bytes = tokio::fs::read(&metadata_path)
+        .await
+        .map_err(|error| format!("无法读取抓取记录：{error}"))?;
+    let mut result: CaptureResult = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("无法解析抓取记录：{error}"))?;
+    hydrate_capture_design_groups(&mut result);
+    let requested = request.design_ids.into_iter().collect::<HashSet<_>>();
+    let mut queued = Vec::new();
+    {
+        let mut inner = runtime
+            .inner
+            .lock()
+            .map_err(|_| "无法锁定下载状态".to_string())?;
+        for design in &result.designs {
+            if !requested.contains(&design.id) || design.local_path.is_some() {
+                continue;
+            }
+            let key = format!("{}:{}", request.capture_id, design.id);
+            if inner.design_downloads.insert(key) {
+                queued.push(design.id.clone());
+            }
+        }
+    }
+    if queued.is_empty() {
+        return Ok(0);
+    }
+    let client = Client::builder()
+        .user_agent("Mozilla/5.0")
+        .referer(true)
+        .timeout(std::time::Duration::from_secs(45))
+        .default_headers({
+            let mut headers = header::HeaderMap::new();
+            headers.insert(
+                header::REFERER,
+                header::HeaderValue::from_static("https://lanhuapp.com/"),
+            );
+            headers
+        })
+        .build()
+        .map_err(|error| format!("无法创建下载客户端：{error}"))?;
+    let queued_count = queued.len();
+    let capture_id = request.capture_id;
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut result = result;
+        for design_id in queued {
+            let Some(index) = result.designs.iter().position(|design| design.id == design_id) else {
+                continue;
+            };
+            let source = result.designs[index].clone();
+            let payload = LanhuDesignPayload {
+                id: source.id.clone(),
+                name: source.name.clone(),
+                group_id: source.group_id.clone(),
+                width: source.width,
+                height: source.height,
+                coordinate_space: source.coordinate_space.clone(),
+                url: source.remote_url.clone(),
+                update_time: source.update_time.clone(),
+                has_comment: Some(source.has_comment),
+                comments: source.comments.clone(),
+            };
+            let design_dir = design_output_dir(&output_dir, &design_id);
+            let downloaded = download_design(&client, &design_dir, index, payload).await;
+            result.designs[index].local_path = downloaded.local_path;
+            result.designs[index].error = downloaded.error;
+            result.downloaded_count = result.designs.iter().filter(|item| item.local_path.is_some()).count();
+            result.failed_count = failed_design_count(&result.designs);
+            if write_capture_metadata(&app_for_task, &capture_id, &output_dir, &result).await == Ok(true) {
+                let _ = app_for_task.emit("capture-updated", result.clone());
+            }
+            if let Ok(mut inner) = app_for_task.state::<CaptureRuntime>().inner.lock() {
+                inner.design_downloads.remove(&format!("{}:{}", capture_id, design_id));
+            }
+        }
+    });
+    Ok(queued_count)
 }
 
 #[tauri::command]
@@ -2233,12 +2452,14 @@ pub fn run() {
             start_lanhu_capture,
             start_browser_extension_capture,
             cancel_lanhu_capture,
+            download_saved_designs,
             list_saved_captures,
             check_for_update,
             export_slice_variants,
             delete_saved_capture,
             delete_saved_designs,
             clear_saved_design_cache,
+            clear_all_saved_pages,
             install_browser_extension,
             browser_extension_status,
             open_browser_extension_manager,

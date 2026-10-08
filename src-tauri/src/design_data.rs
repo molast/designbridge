@@ -44,6 +44,8 @@ pub struct DesignComment {
 pub struct CapturedDesign {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub width: Option<f64>,
     pub height: Option<f64>,
     #[serde(default)]
@@ -246,6 +248,8 @@ pub struct CaptureResult {
     pub downloaded_count: usize,
     pub failed_count: usize,
     pub designs: Vec<CapturedDesign>,
+    #[serde(default)]
+    pub raw_metadata: Vec<serde_json::Value>,
     #[serde(default)]
     pub slices: Vec<CapturedSlice>,
     #[serde(default)]

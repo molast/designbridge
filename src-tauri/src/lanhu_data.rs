@@ -545,6 +545,10 @@ pub(crate) fn design_from_value(
         id: value_string(value, &["id", "image_id", "imageId", "web_id"])
             .unwrap_or_else(|| fallback_id.to_string()),
         name: value_string(value, &["name", "title"]).unwrap_or_else(|| "未命名画板".to_string()),
+        group_id: value_string(
+            value,
+            &["group_id", "groupId", "parent_id", "parentId", "child_id", "childId", "child"],
+        ),
         width: value_number(value, &["width", "w"]),
         height: value_number(value, &["height", "h"]),
         coordinate_space: None,
@@ -1109,10 +1113,55 @@ pub(crate) fn find_array_recursive<'a>(
     None
 }
 
+fn find_array_containing_design<'a>(
+    value: &'a serde_json::Value,
+    image_id: &str,
+) -> Option<&'a Vec<serde_json::Value>> {
+    if let Some(items) = value.as_array() {
+        let mut best = None;
+        for item in items {
+            if let Some(found) = find_array_containing_design(item, image_id) {
+                if found.len() > 1
+                    && best.as_ref().map(|candidate: &&Vec<serde_json::Value>| candidate.len()).unwrap_or(usize::MAX) > found.len()
+                {
+                    best = Some(found);
+                }
+            }
+        }
+        let contains_design = items.iter().any(|item| {
+            item.as_object().is_some_and(|object| {
+                ["id", "image_id", "imageId", "web_id", "webId"]
+                    .iter()
+                    .filter_map(|key| object.get(*key))
+                    .any(|value| value.as_str() == Some(image_id))
+            })
+        });
+        if contains_design && items.len() > 1 {
+            if best
+                .as_ref()
+                .map(|candidate: &&Vec<serde_json::Value>| candidate.len())
+                .unwrap_or(usize::MAX)
+                > items.len()
+            {
+                best = Some(items);
+            }
+        }
+        return best.or_else(|| contains_design.then_some(items));
+    } else if let Some(object) = value.as_object() {
+        for child in object.values() {
+            if let Some(found) = find_array_containing_design(child, image_id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn project_from_response(
     value: &serde_json::Value,
     route: &LanhuRoute,
     resolved_url: &str,
+    scope_image_id: Option<&str>,
 ) -> Result<LanhuProjectPayload, String> {
     let data = response_data(value);
     let mut designs = Vec::new();
@@ -1127,16 +1176,67 @@ pub(crate) fn project_from_response(
         if let Some(design) = candidate {
             designs.push(design);
         }
-    } else if let Some(array) = find_array_recursive(
-        data,
-        &["images", "designs", "items", "list", "pages", "children"],
-    ) {
-        designs.extend(
+    } else if let Some(array) = scope_image_id
+        .and_then(|image_id| find_array_containing_design(data, image_id))
+        .or_else(|| {
+            if scope_image_id.is_none() {
+                find_array_recursive(data, &["images", "designs", "items", "list", "pages", "children"])
+            } else {
+                None
+            }
+        })
+    {
+        let grouped = route.child.as_deref().map(|child| {
             array
                 .iter()
+                .filter(|item| {
+                    value_string(
+                        item,
+                        &[
+                            "child",
+                            "child_id",
+                            "childId",
+                            "parent_id",
+                            "parentId",
+                            "group_id",
+                            "groupId",
+                        ],
+                    )
+                    .as_deref()
+                        == Some(child)
+                })
+                .collect::<Vec<_>>()
+        });
+        let items = grouped
+            .filter(|items| !items.is_empty())
+            .unwrap_or_else(|| array.iter().collect());
+        let mut group_roots = HashMap::<String, String>::new();
+        for item in array {
+            let Some(root_id) = value_string(item, &["id", "image_id", "imageId", "web_id"]) else {
+                continue;
+            };
+            let Some(group) = item.get("group").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            if group.is_empty() {
+                continue;
+            }
+            group_roots.insert(root_id.clone(), root_id.clone());
+            for child in group.iter().filter_map(serde_json::Value::as_str) {
+                group_roots.insert(child.to_string(), root_id.clone());
+            }
+        }
+        designs.extend(
+            items
+                .into_iter()
                 .enumerate()
                 .filter_map(|(index, item)| design_from_value(item, &format!("design-{index}"))),
         );
+        for design in &mut designs {
+            if let Some(group_id) = group_roots.get(&design.id) {
+                design.group_id = Some(group_id.clone());
+            }
+        }
     }
     if designs.is_empty() {
         return Err("蓝湖接口暂未返回可下载的画板".to_string());
@@ -1153,6 +1253,7 @@ pub(crate) fn project_from_response(
         project_name: value_string(data, &["name", "project_name", "projectName"])
             .unwrap_or_else(|| "未命名项目".to_string()),
         designs,
+        raw_metadata: Vec::new(),
         slices: Vec::new(),
         layers: Vec::new(),
     })

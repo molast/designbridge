@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Download, Folder, Image as ImageIcon, RefreshCw, Star, type LucideIcon } from "lucide-react";
+import { ChevronDown, Download, Folder, Image as ImageIcon, List, ListTree, LoaderCircle, RefreshCw, RotateCcw, Star, type LucideIcon } from "lucide-react";
 import { mountPhotoPreview, showPhotoPreview, type PreviewItem } from "./photo-preview";
 import {
   mountPlatformPicker,
@@ -93,6 +93,7 @@ type DesignComment = {
 type CapturedDesign = {
   id: string;
   name: string;
+  groupId?: string | null;
   width: number | null;
   height: number | null;
   coordinateSpace?: PlatformFrame | null;
@@ -240,6 +241,7 @@ type CaptureResult = {
   downloadedCount: number;
   failedCount: number;
   designs: CapturedDesign[];
+  rawMetadata?: unknown[];
   slices: CapturedSlice[];
   sliceDownloadedCount: number;
   sliceFailedCount: number;
@@ -281,6 +283,10 @@ const progressMessage = document.querySelector<HTMLElement>("#progress-message")
 const progressValue = document.querySelector<HTMLElement>("#progress-value")!;
 const progressBar = document.querySelector<HTMLElement>("#progress-bar")!;
 const appStatus = document.querySelector<HTMLElement>("#app-status")!;
+const statusLogPanel = document.querySelector<HTMLElement>("#status-log-panel")!;
+const statusLogList = document.querySelector<HTMLElement>("#status-log-list")!;
+const clearStatusLogButton = document.querySelector<HTMLButtonElement>("#clear-status-log")!;
+const statusLogs: { time: number; label: string; tone: string }[] = [];
 const installBrowserExtensionButton = document.querySelector<HTMLButtonElement>("#install-browser-extension-button")!;
 const installPluginButton = document.querySelector<HTMLButtonElement>("#install-plugin-button")!;
 const clearCacheButton = document.querySelector<HTMLButtonElement>("#clear-cache-button")!;
@@ -289,6 +295,7 @@ const historyList = document.querySelector<HTMLElement>("#history-list")!;
 const pageListPanel = document.querySelector<HTMLElement>("#page-list-panel")!;
 const pageFilterInput = document.querySelector<HTMLInputElement>("#page-filter-input")!;
 const pageListRefreshButton = document.querySelector<HTMLButtonElement>("#page-list-refresh")!;
+const pageListModeButton = document.querySelector<HTMLButtonElement>("#page-list-mode")!;
 const pageList = document.querySelector<HTMLElement>("#page-list")!;
 const pageListToggle = document.querySelector<HTMLButtonElement>("#page-list-toggle")!;
 const sidebar = document.querySelector<HTMLElement>("#sidebar")!;
@@ -326,6 +333,7 @@ const deleteConfirmButton = document.querySelector<HTMLButtonElement>("#delete-c
 const updateIndicator = document.querySelector<HTMLButtonElement>("#update-indicator")!;
 const browserExtensionDialog = document.querySelector<HTMLDialogElement>("#browser-extension-dialog")!;
 const browserExtensionPath = document.querySelector<HTMLElement>("#browser-extension-path")!;
+const copyBrowserExtensionPathButton = document.querySelector<HTMLButtonElement>("#copy-browser-extension-path-button")!;
 const browserExtensionBrowsers = document.querySelector<HTMLElement>("#browser-extension-browsers")!;
 const browserExtensionBrowser = document.querySelector<HTMLSelectElement>("#browser-extension-browser")!;
 const openBrowserExtensionManagerButton = document.querySelector<HTMLButtonElement>("#open-browser-extension-manager-button")!;
@@ -360,6 +368,12 @@ let selectedPageMenuId: string | null = null;
 let pendingDesignSelection: { id: string; name: string } | null = null;
 let pageGroupCollapsed = false;
 let pageFilterQuery = "";
+const PAGE_VIEW_MODE_STORAGE_KEY = "designbridge.page-view-mode.v1";
+let pageViewMode: "flat" | "grouped" = storedValue(PAGE_VIEW_MODE_STORAGE_KEY) === "grouped" ? "grouped" : "flat";
+const expandedPageGroups = new Set<string>();
+const activeGroupDownloads = new Set<string>();
+const activeDesignDownloads = new Set<string>();
+let pageGroupStateKey: string | null = null;
 let selectedPlatform: TargetPlatform = "android";
 let hitStack: { captureId: string; x: number; y: number; layerIds: string[]; index: number } | null = null;
 let panState: {
@@ -402,7 +416,7 @@ const CAPTURE_METHOD_STORAGE_KEY = "designbridge.capture.method";
 const BROWSER_STORAGE_KEY = "designbridge.browser";
 let sidebarWidth = storedNumber(SIDEBAR_WIDTH_STORAGE_KEY, MIN_SIDEBAR_WIDTH);
 let sidebarCollapsed = storedValue(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true";
-let captureMethod: CaptureMethod = storedValue(CAPTURE_METHOD_STORAGE_KEY) === "webview" ? "webview" : "browser";
+let captureMethod: CaptureMethod = storedValue(CAPTURE_METHOD_STORAGE_KEY) === "browser" ? "browser" : "webview";
 let showingAllSlices = false;
 let linkHistoryEntries: LinkHistoryEntry[] = loadLinkHistory();
 let favoriteDesignKeys = loadFavoriteDesignKeys();
@@ -590,6 +604,7 @@ function setCaptureMethod(method: CaptureMethod, persist = true) {
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-checked", String(active));
   });
+  installBrowserExtensionButton.classList.toggle("hidden", method !== "browser");
   if (persist) storeValue(CAPTURE_METHOD_STORAGE_KEY, method);
 }
 
@@ -931,7 +946,7 @@ function currentDesign(capture: CaptureResult | null = selectedCapture): Capture
     const sourceDesign = sourceCapture?.designs.find((design) =>
       design.id === selected.id && design.name === selected.name && design.error == null,
     );
-    if (sourceDesign) return sourceDesign;
+    if (sourceDesign && (sourceDesign.layers?.length || sourceDesign.slices?.length)) return sourceDesign;
   }
   if (selected?.localPath) return selected;
 
@@ -978,7 +993,13 @@ function selectDesignPage(designId: string, designName?: string) {
   showingAllSlices = false;
   const matches = (item: CapturedDesign) => item.id === designId && (!designName || item.name === designName);
   const selectedDesign = selectedCapture.designs.find(matches);
-  if (selectedDesignId === designId && selectedDesignName === (designName || selectedDesign?.name) && selectedDesign?.localPath) {
+  let pageDataMissing = false;
+  if (
+    selectedDesignId === designId
+    && selectedDesignName === (designName || selectedDesign?.name)
+    && selectedDesign?.localPath
+    && !pageDataMissing
+  ) {
     selectedPageMenuId = pageMenuId(selectedCapture, designId);
     renderHistory();
     renderPageList(selectedCapture);
@@ -991,14 +1012,14 @@ function selectDesignPage(designId: string, designName?: string) {
     matches(item) && item.localPath && item.error == null,
   );
   if (persistedDesign) design = persistedDesign;
+  pageDataMissing = selectedCapture.dataVersion && selectedCapture.dataVersion >= 5
+    ? !(design.layers?.length)
+    : false;
   // Keep navigation state visible while an uncached page is being fetched.
   selectedDesignId = designId;
   selectedDesignName = design.name;
   selectedDesignCaptureId = designDataCapture.captureId;
   selectedPageMenuId = pageMenuId(selectedCapture, design.id);
-  const pageDataMissing = selectedCapture.dataVersion && selectedCapture.dataVersion >= 5
-    ? design.layers === undefined
-    : false;
   if (captureGroupDesigns(selectedCapture).length > 1 && pageDataMissing) {
     const sourceCapture = history.find((candidate) =>
       candidate.projectId === selectedCapture?.projectId
@@ -1012,15 +1033,8 @@ function selectDesignPage(designId: string, designName?: string) {
     return;
   }
   if (!design.localPath) {
-    const sourceCapture = history.find((candidate) =>
-      candidate.projectId === selectedCapture?.projectId
-      && candidate.designs.some((item) => item.id === design.id && item.name === design.name),
-    );
-    const pageUrl = designPageUrl(sourceCapture?.sourceUrl || selectedCapture.sourceUrl, design.id);
-    if (pageUrl) {
-      pendingDesignSelection = { id: design.id, name: design.name };
-      void startCapture(pageUrl, { force: true, recordHistory: false });
-    }
+    // Metadata is already available: fetch only the missing bitmap.
+    startDesignDownload(designDataCapture, design);
     return;
   }
   selectedDesignId = design.id;
@@ -1195,7 +1209,61 @@ function setStatus(label: string, tone: "idle" | "working" | "success" | "error"
   const statusLabel = appStatus.querySelector<HTMLElement>("span:last-child")!;
   statusLabel.textContent = label;
   appStatus.title = label;
+  statusLogs.push({ time: Date.now(), label, tone });
+  if (statusLogs.length > 200) statusLogs.splice(0, statusLogs.length - 200);
+  renderStatusLogs();
 }
+
+function renderStatusLogs() {
+  statusLogList.innerHTML = statusLogs.map((entry) => `
+    <div class="status-log-entry is-${escapeHtml(entry.tone)}">
+      <time>${new Date(entry.time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
+      <span>${escapeHtml(entry.label)}</span>
+    </div>
+  `).join("");
+  statusLogList.scrollTop = statusLogList.scrollHeight;
+}
+
+function toggleStatusLogPanel() {
+  const expanded = !statusLogPanel.classList.contains("hidden");
+  statusLogPanel.classList.toggle("hidden", expanded);
+  appStatus.setAttribute("aria-expanded", String(!expanded));
+  progressPanel.setAttribute("aria-expanded", String(!expanded));
+}
+
+appStatus.addEventListener("click", toggleStatusLogPanel);
+progressPanel.addEventListener("click", toggleStatusLogPanel);
+progressPanel.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  toggleStatusLogPanel();
+});
+
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target as Node;
+  if (
+    statusLogPanel.classList.contains("hidden")
+    || statusLogPanel.contains(target)
+    || appStatus.contains(target)
+    || progressPanel.contains(target)
+  ) return;
+  statusLogPanel.classList.add("hidden");
+  appStatus.setAttribute("aria-expanded", "false");
+  progressPanel.setAttribute("aria-expanded", "false");
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || statusLogPanel.classList.contains("hidden")) return;
+  statusLogPanel.classList.add("hidden");
+  appStatus.setAttribute("aria-expanded", "false");
+  progressPanel.setAttribute("aria-expanded", "false");
+});
+
+clearStatusLogButton.addEventListener("click", (event) => {
+  event.stopPropagation();
+  statusLogs.length = 0;
+  renderStatusLogs();
+});
 
 function renderCodexMcpStatus(available: boolean) {
   installPluginButton.disabled = available;
@@ -1243,6 +1311,19 @@ async function openInstalledBrowserExtension() {
   } catch (error) {
     setStatus("无法自动打开扩展目录", "error");
     showError(`扩展已经安装，但无法打开目录：${String(error)}`);
+  }
+}
+
+async function copyBrowserExtensionPath() {
+  if (!installedBrowserExtensionPath) return;
+  try {
+    await navigator.clipboard.writeText(installedBrowserExtensionPath);
+    copyBrowserExtensionPathButton.textContent = "已复制目录";
+    window.setTimeout(() => {
+      copyBrowserExtensionPathButton.textContent = "复制扩展目录";
+    }, 1600);
+  } catch (error) {
+    showError(`无法复制扩展目录：${String(error)}`);
   }
 }
 
@@ -1394,6 +1475,9 @@ function setProgress(progress: CaptureProgress) {
   progressMessage.textContent = progress.message;
   progressValue.textContent = `${percent}%`;
   progressBar.style.width = `${percent}%`;
+  statusLogs.push({ time: Date.now(), label: `${progress.message}（${percent}%）`, tone: "working" });
+  if (statusLogs.length > 200) statusLogs.splice(0, statusLogs.length - 200);
+  renderStatusLogs();
 }
 
 function updateAttemptProgress(progress: CaptureProgress) {
@@ -1552,7 +1636,36 @@ function sourceProjectId(sourceUrl: string): string | null {
 }
 
 function captureGroupDesigns(capture: CaptureResult): CapturedDesign[] {
+  hydrateDesignGroups(capture);
   return capture.designs.filter((item) => item.error == null);
+}
+
+function hydrateDesignGroups(capture: CaptureResult) {
+  if (capture.designs.some((design) => design.groupId)) return;
+  const images = (capture.rawMetadata || []).flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
+    const data = (raw as { data?: unknown }).data;
+    if (!data || typeof data !== "object") return [];
+    const images = (data as { images?: unknown }).images;
+    return Array.isArray(images) ? images : [];
+  });
+  const groupRoots = new Map<string, string>();
+  for (const image of images) {
+    if (!image || typeof image !== "object") continue;
+    const item = image as { id?: unknown; group?: unknown };
+    const rootId = typeof item.id === "string" ? item.id : null;
+    const children = Array.isArray(item.group) ? item.group : [];
+    if (!rootId || children.length === 0) continue;
+    groupRoots.set(rootId, rootId);
+    for (const child of children) {
+      if (typeof child === "string") groupRoots.set(child, rootId);
+    }
+  }
+  if (groupRoots.size === 0) return;
+  for (const design of capture.designs) {
+    const groupId = groupRoots.get(design.id);
+    if (groupId) design.groupId = groupId;
+  }
 }
 
 function findParentCaptureForPage(capture: CaptureResult): CaptureResult | null {
@@ -1567,7 +1680,14 @@ function findParentCaptureForPage(capture: CaptureResult): CaptureResult | null 
       design.id === incoming.id && design.name === incoming.name && design.error == null,
     );
   if (selectedCapture && isParentCapture(selectedCapture)) return selectedCapture;
-  return history.find(isParentCapture) || null;
+  const matching = history.find(isParentCapture);
+  if (matching) return matching;
+  const candidates = history.filter((candidate) =>
+    candidate.captureId !== capture.captureId
+    && !isSinglePageSource(candidate.sourceUrl)
+    && candidate.projectId === capture.projectId,
+  );
+  return candidates.find((candidate) => candidate.designs.length > 1) || candidates[0] || null;
 }
 
 function designPageKey(sourceUrl: string, designId: string): string | null {
@@ -1678,9 +1798,9 @@ function renderHistory() {
               <span>${isDesignDownloaded(design) ? "已加载" : "待加载"} · ${displayDate(entry.capture.capturedAt)}</span>
             </span>
           </button>
-          ${isDesignDownloaded(design) ? "" : `<button class="history-download" type="button"
+          ${isDesignDownloaded(design) ? "" : `<button class="history-download${design.error ? " is-retry" : ""}" type="button"
             data-download-design-id="${escapeHtml(design.id)}" data-download-design-name="${escapeHtml(design.name)}"
-            aria-label="下载 ${escapeHtml(design.name)}" title="下载页面">${iconMarkup(Download, "history-download-icon")}</button>`}
+            aria-label="${design.error ? "重试下载" : "下载"} ${escapeHtml(design.name)}" title="${design.error ? "重试下载" : "下载页面"}">${iconMarkup(design.error ? RotateCcw : Download, "history-download-icon")}</button>`}
           <button class="history-favorite${isDesignFavorite(entry.capture, design) ? " is-active" : ""}" type="button"
             data-favorite-design-id="${escapeHtml(design.id)}"
             data-favorite-design-name="${escapeHtml(design.name)}"
@@ -1744,26 +1864,79 @@ function renderPageList(capture: CaptureResult | null) {
     pageList.replaceChildren();
     return;
   }
+  pageListToggle.querySelector("span")!.textContent = capture?.projectName || "根文件夹";
   pageListToggle.setAttribute("aria-expanded", String(!pageGroupCollapsed));
   pageListToggle.querySelector(".page-list-chevron")!.textContent = pageGroupCollapsed ? "⌄" : "⌃";
   pageList.classList.toggle("is-collapsed", pageGroupCollapsed);
-  pageList.innerHTML = designs.map((design, index) => `
+  const groupedView = pageViewMode === "grouped";
+  pageListModeButton.innerHTML = iconMarkup(groupedView ? List : ListTree, "page-list-mode-icon");
+  pageListModeButton.setAttribute("aria-label", groupedView ? "切换到平铺视图" : "切换到分组视图");
+  pageListModeButton.title = groupedView ? "切换到平铺视图" : "切换到分组视图";
+  if (pageViewMode === "flat") {
+    pageList.innerHTML = renderPageRows(capture, designs, 0);
+    return;
+  }
+  const groupedDesigns = new Map<string, CapturedDesign[]>();
+  for (const design of designs) {
+    const groupId = design.groupId || "";
+    const group = groupedDesigns.get(groupId) || [];
+    group.push(design);
+    groupedDesigns.set(groupId, group);
+  }
+  const stateKey = capture?.captureId || "";
+  if (pageGroupStateKey !== stateKey) {
+    expandedPageGroups.clear();
+    const savedGroups = capture ? readExpandedPageGroups(capture) : [];
+    for (const groupId of savedGroups) expandedPageGroups.add(groupId);
+    pageGroupStateKey = stateKey;
+  }
+  let pageIndex = 0;
+  pageList.innerHTML = [...groupedDesigns.entries()].map(([groupId, group]) => {
+    const root = groupId ? group.find((design) => design.id === groupId) : null;
+    const title = root?.name || (groupId ? `分组 ${groupId.slice(0, 8)}` : "未分组");
+    const expanded = expandedPageGroups.has(groupId);
+    const collapsed = !expanded;
+    const downloadedCount = group.filter((design) => isDesignDownloaded(design)).length;
+    const rows = collapsed ? "" : renderPageRows(capture, group, pageIndex);
+    if (!collapsed) pageIndex += group.length;
+    const pendingDesigns = group.filter((design) => !isDesignDownloaded(design));
+    const downloading = activeGroupDownloads.has(groupId);
+    const downloadAction = pendingDesigns.length > 0
+      ? `<button class="page-list-group-download${downloading ? " is-loading" : ""}" type="button" data-download-group-id="${escapeHtml(groupId)}" aria-label="${downloading ? "正在下载分组" : "下载分组内所有页面"}" title="${downloading ? "正在下载分组" : "下载分组内所有页面"}" ${downloading ? "disabled" : ""}>${iconMarkup(downloading ? LoaderCircle : Download, "page-list-group-download-icon")}</button>`
+      : "";
+    return `<div class="page-list-group-label${collapsed ? " is-collapsed" : ""}" data-toggle-page-group="${escapeHtml(groupId)}" role="button" tabindex="0" aria-expanded="${String(!collapsed)}">
+      <span class="page-list-group-main">${iconMarkup(ChevronDown, "page-list-group-chevron")}${iconMarkup(Folder, "page-list-group-icon")}<span>${escapeHtml(title)}</span></span>
+      <span class="page-list-group-meta"><span class="page-list-group-count" title="总页面 / 已下载页面"><span class="page-list-group-total">${group.length}</span><span class="page-list-group-separator"> / </span><span class="page-list-group-downloaded">${downloadedCount}</span></span>${downloadAction}</span>
+    </div>${rows}`;
+  }).join("");
+}
+
+function renderPageRows(capture: CaptureResult | null, designs: CapturedDesign[], startIndex: number): string {
+  return designs.map((design, offset) => {
+    const index = startIndex + offset;
+    const downloading = activeGroupDownloads.has(design.groupId || "") && !isDesignDownloaded(design);
+    const individuallyDownloading = capture
+      ? activeDesignDownloads.has(designDownloadKey(capture.captureId, design.id))
+      : false;
+    const loading = downloading || individuallyDownloading;
+    const retrying = Boolean(design.error);
+    return `
     <div class="page-list-row">
-      <button class="page-list-item${capture && isSelectedPage(capture, design.id) ? " is-active" : ""}"
-        type="button" role="tab" aria-selected="${capture ? isSelectedPage(capture, design.id) : false}"
+      <button class="page-list-item${capture && isSelectedPage(capture, design.id) && isDesignDownloaded(design) ? " is-active" : ""}"
+        type="button" role="tab" aria-selected="${capture ? isSelectedPage(capture, design.id) && isDesignDownloaded(design) : false}"
         data-select-design-id="${escapeHtml(design.id)}" data-select-design-name="${escapeHtml(design.name)}" title="${escapeHtml(design.name)}">
         <span class="page-list-index">${index + 1}</span>
         <span class="page-list-name">${escapeHtml(design.name || `页面 ${index + 1}`)}</span>
       </button>
-      ${isDesignDownloaded(design) ? '<span class="page-list-download-spacer" aria-hidden="true"></span>' : `<button class="page-list-download" type="button"
+      ${isDesignDownloaded(design) ? '<span class="page-list-download-spacer" aria-hidden="true"></span>' : loading ? `<span class="page-list-download is-loading" aria-label="正在下载" title="正在下载">${iconMarkup(LoaderCircle, "page-list-download-icon")}</span>` : `<button class="page-list-download${retrying ? " is-retry" : ""}" type="button"
         data-download-design-id="${escapeHtml(design.id)}" data-download-design-name="${escapeHtml(design.name)}"
-        aria-label="下载 ${escapeHtml(design.name)}" title="下载页面">${iconMarkup(Download, "page-list-download-icon")}</button>`}
+        aria-label="${retrying ? "重试下载" : "下载"} ${escapeHtml(design.name)}" title="${retrying ? "重试下载" : "下载页面"}">${iconMarkup(retrying ? RotateCcw : Download, "page-list-download-icon")}</button>`}
       <button class="page-list-favorite${capture && isDesignFavorite(capture, design) ? " is-active" : ""}" type="button"
         data-favorite-design-id="${escapeHtml(design.id)}" data-favorite-design-name="${escapeHtml(design.name)}"
         aria-label="${capture && isDesignFavorite(capture, design) ? "取消收藏" : "收藏页面"}"
         title="${capture && isDesignFavorite(capture, design) ? "取消收藏" : "收藏页面"}">${iconMarkup(Star, "page-list-favorite-icon")}</button>
-    </div>
-  `).join("");
+    </div>`;
+  }).join("");
 }
 
 pageFilterInput.addEventListener("input", () => {
@@ -1772,6 +1945,29 @@ pageFilterInput.addEventListener("input", () => {
 });
 
 pageListRefreshButton.addEventListener("click", refreshSelectedPageList);
+pageListModeButton.addEventListener("click", () => {
+  pageViewMode = pageViewMode === "flat" ? "grouped" : "flat";
+  storeValue(PAGE_VIEW_MODE_STORAGE_KEY, pageViewMode);
+  renderPageList(selectedCapture);
+});
+
+function expandedGroupsStorageKey(capture: CaptureResult): string {
+  return `designbridge.page-groups.v1:${capture.projectId}`;
+}
+
+function readExpandedPageGroups(capture: CaptureResult): string[] {
+  try {
+    const value = JSON.parse(storedValue(expandedGroupsStorageKey(capture)) || "[]");
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistExpandedPageGroups(capture: CaptureResult | null) {
+  if (!capture) return;
+  storeValue(expandedGroupsStorageKey(capture), JSON.stringify([...expandedPageGroups]));
+}
 
 function isDesignDownloaded(design: CapturedDesign): boolean {
   return Boolean(
@@ -1779,6 +1975,45 @@ function isDesignDownloaded(design: CapturedDesign): boolean {
       (item) => item.id === design.id && item.localPath && item.error == null,
     )),
   );
+}
+
+function designDownloadKey(captureId: string, designId: string): string {
+  return `${captureId}:${designId}`;
+}
+
+function startDesignDownload(capture: CaptureResult, design: CapturedDesign): boolean {
+  const key = designDownloadKey(capture.captureId, design.id);
+  if (isDesignDownloaded(design) || activeDesignDownloads.has(key)) {
+    console.warn("页面下载已跳过", {
+      captureId: capture.captureId,
+      designId: design.id,
+      downloaded: isDesignDownloaded(design),
+      active: activeDesignDownloads.has(key),
+    });
+    return false;
+  }
+  activeDesignDownloads.add(key);
+  setStatus(design.error ? "正在重试下载页面" : "正在下载页面", "working");
+  console.info("开始下载页面", { captureId: capture.captureId, designId: design.id, name: design.name });
+  renderPageList(selectedCapture);
+  renderHistory();
+  void invoke("download_saved_designs", {
+    request: { captureId: capture.captureId, designIds: [design.id] },
+  }).then((queued) => {
+    if (queued === 0) {
+      activeDesignDownloads.delete(key);
+      renderPageList(selectedCapture);
+      renderHistory();
+      setStatus("页面没有可下载的资源", "error");
+    }
+  }).catch((error) => {
+    activeDesignDownloads.delete(key);
+    console.error("页面下载失败", error);
+    renderPageList(selectedCapture);
+    renderHistory();
+    setStatus(String(error), "error");
+  });
+  return true;
 }
 
 async function copyPageName(name: string) {
@@ -1798,8 +2033,8 @@ async function copyPageName(name: string) {
 }
 
 function displayedHistoryDesigns(capture: CaptureResult): CapturedDesign[] {
+  hydrateDesignGroups(capture);
   return capture.designs
-    .filter((design) => design.error == null)
     .map((design, index) => ({ design, index }))
     .sort((left, right) =>
       Number(isDesignFavorite(capture, right.design)) - Number(isDesignFavorite(capture, left.design))
@@ -1868,9 +2103,41 @@ function renderEmptyCapture(state?: { title: string; detail: string }) {
 }
 
 pageList.addEventListener("click", (event) => {
+  const groupDownloadTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-download-group-id]");
+  if (groupDownloadTarget && selectedCapture) {
+    event.stopPropagation();
+    const groupId = groupDownloadTarget.dataset.downloadGroupId || "";
+    if (activeGroupDownloads.has(groupId)) return;
+    const group = selectedCapture.designs.filter((design) => design.error == null && (design.groupId || "") === groupId);
+    const designIds = group.filter((design) => !isDesignDownloaded(design)).map((design) => design.id);
+    if (!designIds.length) return;
+    activeGroupDownloads.add(groupId);
+    renderPageList(selectedCapture);
+    void invoke("download_saved_designs", { request: { captureId: selectedCapture.captureId, designIds } })
+      .catch((error) => {
+        activeGroupDownloads.delete(groupId);
+        renderPageList(selectedCapture);
+        setStatus(String(error), "error");
+      });
+    return;
+  }
+  const groupTarget = (event.target as HTMLElement).closest<HTMLElement>("[data-toggle-page-group]");
+  if (groupTarget) {
+    const groupId = groupTarget.dataset.togglePageGroup || "";
+    const isExpanded = expandedPageGroups.has(groupId);
+    expandedPageGroups.clear();
+    if (!isExpanded) expandedPageGroups.add(groupId);
+    persistExpandedPageGroups(selectedCapture);
+    renderPageList(selectedCapture);
+    return;
+  }
   const downloadTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-download-design-id]");
   if (downloadTarget && selectedCapture) {
-    selectDesignPage(downloadTarget.dataset.downloadDesignId || "", downloadTarget.dataset.downloadDesignName);
+    event.stopPropagation();
+    const designId = downloadTarget.dataset.downloadDesignId || "";
+    const design = selectedCapture.designs.find((item) => item.id === designId
+      && (!downloadTarget.dataset.downloadDesignName || item.name === downloadTarget.dataset.downloadDesignName));
+    if (design) startDesignDownload(selectedCapture, design);
     return;
   }
   const favoriteTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-favorite-design-id]");
@@ -1941,6 +2208,22 @@ function paintMarkup(paint: LayerPaint): string {
       <span class="style-color-copy">
         <strong>${escapeHtml(paint.token || paint.paintType)}</strong>
         <small class="${stops.length ? "style-gradient-value" : ""}">${escapeHtml(valueLabel)} · ${escapeHtml(paintOpacityLabel(paint))}</small>
+      </span>
+    </button>
+  `;
+}
+
+function borderMarkup(border: LayerBorder): string {
+  const copyValue = border.color || "";
+  return `
+    <button class="border-paint-row style-color-copy-action" type="button" data-copy-color="${escapeHtml(copyValue)}" title="复制颜色值">
+      <span class="border-paint-swatch color-swatch" style="--swatch-color:${safeCssColor(border.color)}"></span>
+      <span class="border-paint-chevron" aria-hidden="true"></span>
+      <span class="border-paint-card">
+        <strong>${escapeHtml(border.token || colorLabel(border.color))}</strong>
+        <span class="border-paint-divider"></span>
+        <span class="border-paint-meta"><span>${escapeHtml(colorLabel(border.color))}</span><span>${escapeHtml(borderOpacityLabel(border))}</span></span>
+        <small>HEX</small>
       </span>
     </button>
   `;
@@ -2417,7 +2700,6 @@ function renderLayerSelection() {
     }
   }
 
-  const parent = layers.find((item) => item.id === layer.parentId);
   const hitPosition = hitStack?.captureId === capture.captureId
     ? hitStack.layerIds.indexOf(layer.id)
     : -1;
@@ -2437,19 +2719,7 @@ function renderLayerSelection() {
     ? `<div class="style-list">${layer.fills.map(paintMarkup).join("")}</div>`
     : "";
   const borders = layer.borders.length
-    ? `<div class="style-subsection"><h4>边框</h4>${layer.borders
-        .map(
-          (border) => `
-            <button class="style-color-row style-color-copy-action" type="button" data-copy-color="${escapeHtml(border.color || "")}" title="复制颜色值">
-              <span class="color-swatch" style="--swatch-color:${safeCssColor(border.color)}"></span>
-              <span class="style-color-copy">
-                <strong>${escapeHtml(border.token || colorLabel(border.color))}</strong>
-                <small>${unitValue(border.width)} · ${escapeHtml(border.style)} · ${escapeHtml(borderOpacityLabel(border))}</small>
-              </span>
-            </button>
-          `,
-        )
-        .join("")}</div>`
+    ? `<div class="style-subsection"><h4>边框</h4><div class="border-paint-list">${layer.borders.map(borderMarkup).join("")}</div></div>`
     : "";
   const effects = [
     ...layer.shadows.map(
@@ -2481,9 +2751,7 @@ function renderLayerSelection() {
       <h3>样式信息</h3>
       <dl class="detail-table">
         ${detailRow("图层", layer.name)}
-        ${detailRow("节点 ID", layer.id)}
         ${detailRow("类型", layerTypeLabel(layer.layerType))}
-        ${parent ? detailRow("父级", parent.name) : ""}
         ${frameRows}
         ${detailRow("不透明度", `${Math.round(layer.opacity * 100)}%`)}
         ${layer.rotation !== 0 ? detailRow("旋转", `${numberValue(layer.rotation)}°`) : ""}
@@ -2643,26 +2911,94 @@ function renderLayerMeasurements() {
 
 function updateCapturedSlices(capture: CaptureResult) {
   const key = captureSourceKey(capture.sourceUrl);
-  history = dedupeHistory([capture, ...history.filter((item) => captureSourceKey(item.sourceUrl) !== key)]);
+  const previous = history.find((item) => captureSourceKey(item.sourceUrl) === key);
+  const mergedCapture = previous ? mergeCaptureData(previous, capture) : capture;
+  for (const design of mergedCapture.designs) {
+    if (isDesignDownloaded(design) || design.error != null) {
+      activeDesignDownloads.delete(designDownloadKey(mergedCapture.captureId, design.id));
+    }
+  }
+  history = dedupeHistory([mergedCapture, ...history.filter((item) => captureSourceKey(item.sourceUrl) !== key)]);
   if (selectedHistoryKey === key) {
-    selectedCapture = capture;
-    if (!capture.designs.some((item) =>
+    selectedCapture = mergedCapture;
+    if (!mergedCapture.designs.some((item) =>
       item.id === selectedDesignId
       && (!selectedDesignName || item.name === selectedDesignName)
       && item.localPath
       && item.error == null,
     )) {
-      selectedDesignId = currentDesign(capture)?.id || null;
-      selectedDesignName = currentDesign(capture)?.name || null;
-      selectedDesignCaptureId = currentDesign(capture)?.id ? capture.captureId : null;
+      selectedDesignId = currentDesign(mergedCapture)?.id || null;
+      selectedDesignName = currentDesign(mergedCapture)?.name || null;
+      selectedDesignCaptureId = currentDesign(mergedCapture)?.id ? mergedCapture.captureId : null;
     }
-    renderResultMeta(capture);
-    updatePlatformPicker(capture);
-    renderSliceOutlines(capture);
-    renderCommentMarkers(capture);
+    renderResultMeta(mergedCapture);
+    updatePlatformPicker(mergedCapture);
+    renderSliceOutlines(mergedCapture);
+    renderCommentMarkers(mergedCapture);
     renderLayerSelection();
+    for (const groupId of activeGroupDownloads) {
+      const group = capture.designs.filter((design) => (design.groupId || "") === groupId);
+      if (group.length && group.every((design) => isDesignDownloaded(design))) activeGroupDownloads.delete(groupId);
+    }
+    renderPageList(mergedCapture);
+    const selectedPage = selectedDesignId
+      ? mergedCapture.designs.find((design) =>
+        design.id === selectedDesignId && (!selectedDesignName || design.name === selectedDesignName),
+      )
+      : null;
+    if (
+      selectedPage?.localPath
+      && !selectedPage.layers?.length
+      && mergedCapture.designs.length > 1
+      && !activeCaptureKey
+      && !pendingDesignSelection
+    ) {
+      selectDesignPage(selectedPage.id, selectedPage.name);
+    }
   }
   renderHistory();
+}
+
+function mergeCaptureData(previous: CaptureResult, incoming: CaptureResult): CaptureResult {
+  const previousById = new Map(previous.designs.map((design) => [design.id, design]));
+  const designs = incoming.designs.map((design) => {
+    const old = previousById.get(design.id);
+    return old ? mergeDesignData(old, design) : design;
+  });
+  return {
+    ...previous,
+    ...incoming,
+    rawMetadata: [ ...(previous.rawMetadata || []), ...(incoming.rawMetadata || []) ],
+    layers: incoming.layers?.length ? incoming.layers : previous.layers,
+    slices: incoming.slices?.length ? incoming.slices : previous.slices,
+    designs,
+  };
+}
+
+function mergeDesignData(previous: CapturedDesign, incoming: CapturedDesign): CapturedDesign {
+  return {
+    ...previous,
+    ...incoming,
+    groupId: incoming.groupId || previous.groupId || null,
+    localPath: incoming.localPath || previous.localPath || null,
+    layers: incoming.layers?.length ? incoming.layers : previous.layers,
+    slices: incoming.slices?.length ? incoming.slices : previous.slices,
+  };
+}
+
+function mergePageIntoCapture(parent: CaptureResult, page: CaptureResult): CaptureResult {
+  const incoming = page.designs[0];
+  if (!incoming) return parent;
+  const hasDesign = parent.designs.some((design) => design.id === incoming.id);
+  return {
+    ...parent,
+    rawMetadata: [...(parent.rawMetadata || []), ...(page.rawMetadata || [])],
+    designs: hasDesign
+      ? parent.designs.map((design) =>
+        design.id === incoming.id ? mergeDesignData(design, incoming) : design,
+      )
+      : [...parent.designs, incoming],
+  };
 }
 
 function updateSinglePageSlices(capture: CaptureResult): CaptureResult | null {
@@ -2672,7 +3008,14 @@ function updateSinglePageSlices(capture: CaptureResult): CaptureResult | null {
   if (!parent) return null;
 
   if (incoming) {
-    history = dedupeHistory([capture, ...history.filter((item) => item.captureId !== capture.captureId)]);
+    const mergedParent = mergePageIntoCapture(parent, capture);
+    history = dedupeHistory([
+      mergedParent,
+      capture,
+      ...history.filter((item) => item.captureId !== capture.captureId && item.captureId !== parent.captureId),
+    ]);
+    if (selectedCapture?.captureId === parent.captureId) selectedCapture = mergedParent;
+    return mergedParent;
   }
   return parent;
 }
@@ -2925,8 +3268,8 @@ function requestCurrentPageRecapture() {
 
 function requestClearCache() {
   pendingClearCache = true;
-  deleteConfirmTitle.textContent = "清除全部缓存";
-  deleteConfirmMessage.textContent = "确定清除所有页面的原图、切图、导出文件和图层缓存吗？抓取记录与页面分组会保留，所有页面将恢复为未加载状态。";
+  deleteConfirmTitle.textContent = "清除所有页面";
+  deleteConfirmMessage.textContent = "确定清除所有页面及其全部本地资源吗？这会删除所有页面原图、切图、导出文件、图层数据和抓取记录。";
   deleteConfirmError.textContent = "";
   deleteConfirmError.classList.add("hidden");
   deleteConfirmButton.textContent = "确认清除";
@@ -2952,7 +3295,7 @@ async function confirmCaptureDeletion() {
       ? Boolean(currentDesign(selectedCapture)?.id && designDeletion.designIds.includes(currentDesign(selectedCapture)!.id))
       : selectedCapture?.captureId === capture!.captureId);
     if (clearCache) {
-      await invoke("clear_saved_design_cache");
+      await invoke("clear_all_saved_pages");
     } else if (designDeletion) {
       await invoke("delete_saved_designs", { request: designDeletion });
     } else {
@@ -2971,7 +3314,11 @@ async function confirmCaptureDeletion() {
       return;
     }
     const remainingGroup = designDeletion && designDeletion.designIds.length === 1
-      ? history.find((item) => item.projectId === designDeletion.projectId && captureGroupDesigns(item).length > 0) || null
+      ? history.find((item) =>
+        item.projectId === designDeletion.projectId
+        && !isSinglePageSource(item.sourceUrl)
+        && captureGroupDesigns(item).length > 0,
+      ) || null
       : null;
     if (remainingGroup) {
       renderCapture(remainingGroup);
@@ -2983,7 +3330,7 @@ async function confirmCaptureDeletion() {
     } else {
       renderHistory();
     }
-    setStatus(clearCache ? "缓存已清除" : designDeletion ? "页面资源已删除" : "记录已删除", "success");
+    setStatus(clearCache ? "所有页面已清除" : designDeletion ? "页面资源已删除" : "记录已删除", "success");
   } catch (error) {
     deleteConfirmButton.disabled = false;
     deleteConfirmButton.textContent = "重新删除";
@@ -3166,6 +3513,7 @@ browserExtensionBrowser.addEventListener("change", () => {
 });
 openBrowserExtensionManagerButton.addEventListener("click", () => void openBrowserExtensionManager());
 openBrowserExtensionFolderButton.addEventListener("click", () => void openInstalledBrowserExtension());
+copyBrowserExtensionPathButton.addEventListener("click", () => void copyBrowserExtensionPath());
 browserExtensionDoneButton.addEventListener("click", () => {
   browserExtensionDialog.close();
   reportBrowserExtensionStatus();
@@ -3200,8 +3548,15 @@ historyList.addEventListener("click", (event) => {
       design.id === designId && (!designName || design.name === designName),
     ));
     if (capture && designId) {
-      if (selectedCapture?.captureId !== capture.captureId) renderCapture(capture);
-      selectDesignPage(designId, designName);
+      const design = capture.designs.find((item) =>
+        item.id === designId && (!designName || item.name === designName),
+      );
+      if (design && !isDesignDownloaded(design)) {
+        startDesignDownload(capture, design);
+      } else if (selectedCapture?.captureId !== capture.captureId) {
+        renderCapture(capture);
+        selectDesignPage(designId, designName);
+      }
     }
     return;
   }
@@ -3513,9 +3868,7 @@ async function initialize() {
     if (!attempt && !isSelectedSliceDownload) return;
     setProgress(payload);
     if (payload.stage !== "complete") {
-      const status = payload.stage === "download"
-        ? "正在下载画板"
-        : payload.stage === "parse"
+      const status = payload.stage === "parse"
           ? "正在解析图层"
           : payload.stage === "slices"
             ? "正在下载切图"
@@ -3570,7 +3923,12 @@ async function initialize() {
     let staleCaptureIds: string[] = [];
     if (parentCapture && payload.designs.length === 1) {
       const incoming = payload.designs[0];
-      history = dedupeHistory([payload, ...history.filter((item) => item.captureId !== payload.captureId)]);
+      const mergedParent = mergePageIntoCapture(parentCapture, payload);
+      history = dedupeHistory([
+        mergedParent,
+        payload,
+        ...history.filter((item) => item.captureId !== payload.captureId && item.captureId !== parentCapture.captureId),
+      ]);
       const pending = pendingDesignSelection;
       const shouldSelectIncoming = Boolean(
         (pending && pending.id === incoming.id && pending.name === incoming.name)
@@ -3579,17 +3937,21 @@ async function initialize() {
           && selectedDesignName === incoming.name),
       );
       pendingDesignSelection = null;
-      renderCapture(parentCapture);
+      renderCapture(mergedParent);
       if (shouldSelectIncoming) {
         selectDesignPage(incoming.id, incoming.name);
       }
     } else {
       const pending = pendingDesignSelection;
       pendingDesignSelection = null;
-      history = dedupeHistory([payload, ...history.filter((item) => captureSourceKey(item.sourceUrl) !== key)]);
-      staleCaptureIds = prunePagesRemovedByListRefresh(replacedCapture, payload);
-      renderCapture(payload);
-      if (pending && payload.designs.some((design) => design.id === pending.id && design.name === pending.name)) {
+      const previousCapture = replacedCapture
+        || history.find((item) => captureSourceKey(item.sourceUrl) === key)
+        || null;
+      const mergedPayload = previousCapture ? mergeCaptureData(previousCapture, payload) : payload;
+      history = dedupeHistory([mergedPayload, ...history.filter((item) => captureSourceKey(item.sourceUrl) !== key)]);
+      staleCaptureIds = prunePagesRemovedByListRefresh(previousCapture, payload);
+      renderCapture(mergedPayload);
+      if (pending && mergedPayload.designs.some((design) => design.id === pending.id && design.name === pending.name)) {
         selectDesignPage(pending.id, pending.name);
       }
     }
@@ -3623,6 +3985,9 @@ async function initialize() {
       (selectedCapture?.captureId === payload.captureId || selectedCapture?.captureId === mergedParent?.captureId) &&
       (!activeCaptureId || activeCaptureId === payload.captureId || activeCaptureId === mergedParent?.captureId);
     if (!isVisibleCapture) return;
+    const pageSlicesComplete = payload.designs.some((design) => design.slicesComplete)
+      || payload.slicesComplete;
+    if (!pageSlicesComplete) return;
     progressPanel.classList.add("hidden");
     const tone = payload.sliceFailedCount ? "error" : "success";
     setStatus(payload.sliceFailedCount ? "部分切图失败" : "切图下载完成", tone);
