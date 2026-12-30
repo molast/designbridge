@@ -42,7 +42,7 @@
               <button class="is-active" data-capture-method="webview" type="button" role="radio" aria-checked="true">
                 内置浏览器
               </button>
-              <button data-capture-method="browser" type="button" role="radio" aria-checked="false">
+              <button class="hidden" data-capture-method="browser" type="button" role="radio" aria-checked="false">
                 <span>浏览器插件</span>
                 <em class="capture-method-beta">BETA</em>
                 <small class="browser-connection-state is-checking" id="browser-connection-state" aria-live="polite">
@@ -137,6 +137,7 @@
                     <div class="result-meta" id="result-meta"></div>
                   </div>
                   <div class="canvas-actions">
+                    <button class="canvas-back hidden" id="canvas-back" type="button" aria-label="返回分组总览" title="返回分组总览">×</button>
                     <div id="mcp-link-root"></div>
                     <div class="canvas-zoom" aria-label="画布缩放">
                       <button id="zoom-out-button" type="button" aria-label="缩小画布" title="缩小">−</button>
@@ -149,6 +150,7 @@
                   </div>
                 </header>
                 <div class="artboard-scroll" id="artboard-scroll">
+                  <div class="design-overview hidden" id="design-overview" aria-label="全部设计稿"></div>
                   <div class="artboard-wrap" id="artboard-wrap">
                     <img id="artboard-image" alt="" draggable="false" />
                     <div class="slice-outlines" id="slice-outlines" aria-hidden="true"></div>

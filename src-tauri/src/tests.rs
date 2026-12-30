@@ -458,6 +458,8 @@
                 id: "design".to_string(),
                 name: "Design".to_string(),
                 group_id: None,
+                position_x: None,
+                position_y: None,
                 width: Some(100.0),
                 height: Some(100.0),
                 coordinate_space: None,

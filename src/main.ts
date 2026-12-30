@@ -96,6 +96,8 @@ type CapturedDesign = {
   groupId?: string | null;
   width: number | null;
   height: number | null;
+  positionX?: number | null;
+  positionY?: number | null;
   coordinateSpace?: PlatformFrame | null;
   updateTime: string | null;
   hasComment: boolean;
@@ -315,6 +317,8 @@ const zoomInput = document.querySelector<HTMLInputElement>("#zoom-input")!;
 const artboardScroll = document.querySelector<HTMLElement>("#artboard-scroll")!;
 const artboardWrap = document.querySelector<HTMLElement>("#artboard-wrap")!;
 const artboardImage = document.querySelector<HTMLImageElement>("#artboard-image")!;
+const designOverview = document.querySelector<HTMLElement>("#design-overview")!;
+const canvasBackButton = document.querySelector<HTMLButtonElement>("#canvas-back")!;
 const sliceOutlines = document.querySelector<HTMLElement>("#slice-outlines")!;
 const commentMarkers = document.querySelector<HTMLElement>("#comment-markers")!;
 const commentPopover = document.querySelector<HTMLElement>("#comment-popover")!;
@@ -367,9 +371,11 @@ let selectedDesignCaptureId: string | null = null;
 let selectedPageMenuId: string | null = null;
 let pendingDesignSelection: { id: string; name: string } | null = null;
 let pageGroupCollapsed = false;
+let overviewZoom = 100;
+let overviewGroupId: string | null = null;
 let pageFilterQuery = "";
 const PAGE_VIEW_MODE_STORAGE_KEY = "designbridge.page-view-mode.v1";
-let pageViewMode: "flat" | "grouped" = storedValue(PAGE_VIEW_MODE_STORAGE_KEY) === "grouped" ? "grouped" : "flat";
+let pageViewMode: "flat" | "grouped" = storedValue(PAGE_VIEW_MODE_STORAGE_KEY) === "flat" ? "flat" : "grouped";
 const expandedPageGroups = new Set<string>();
 const activeGroupDownloads = new Set<string>();
 const activeDesignDownloads = new Set<string>();
@@ -420,7 +426,6 @@ let captureMethod: CaptureMethod = storedValue(CAPTURE_METHOD_STORAGE_KEY) === "
 let showingAllSlices = false;
 let linkHistoryEntries: LinkHistoryEntry[] = loadLinkHistory();
 let favoriteDesignKeys = loadFavoriteDesignKeys();
-const favoriteLinkRequests = new Set<string>();
 
 function loadCanvasViewport(): { zoom: number; panX: number; panY: number; initialized: boolean } {
   try {
@@ -451,6 +456,15 @@ canvasPanY = storedCanvasViewport.panY;
 let canvasPositionInitialized = storedCanvasViewport.initialized;
 
 function loadFavoriteDesignKeys(): Set<string> {
+  const migrationKey = "designbridge.favorite-pages.v2-migrated";
+  if (storedValue(migrationKey) !== "true") {
+    // Older builds automatically favorited pages when opening a Lanhu link.
+    // Those entries are indistinguishable from manual favorites, so clear
+    // them once after upgrading to manual-only favorites.
+    storeValue("designbridge.favorite-pages", "[]");
+    storeValue(migrationKey, "true");
+    return new Set();
+  }
   try {
     const values = JSON.parse(storedValue("designbridge.favorite-pages") || "[]");
     return new Set(Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : []);
@@ -502,20 +516,6 @@ function toggleDesignFavorite(capture: CaptureResult, designId: string, designNa
   persistFavoriteDesigns();
   renderHistory();
   renderPageList(selectedCapture);
-}
-
-function applyFavoriteSelection(sourceUrl: string) {
-  const imageId = sourceImageId(sourceUrl);
-  const projectId = sourceProjectId(sourceUrl);
-  const captures = history.filter((capture) =>
-    (!projectId || capture.projectId === projectId)
-    && captureGroupDesigns(capture).length > 0,
-  );
-  const designs = captures.flatMap((capture) => captureGroupDesigns(capture)
-    .filter((design) => !imageId || design.id === imageId)
-    .map((design) => ({ capture, design })));
-  for (const { capture, design } of designs) favoriteDesignKeys.add(designFavoriteKey(capture, design));
-  if (designs.length) persistFavoriteDesigns();
 }
 
 function linkHistoryTitle(url: string): string {
@@ -598,6 +598,8 @@ if (["chrome", "edge", "brave", "chromium"].includes(storedBrowser || "")) {
 }
 
 function setCaptureMethod(method: CaptureMethod, persist = true) {
+  const selected = captureMethodButtons.find((button) => button.dataset.captureMethod === method);
+  if (selected?.classList.contains("hidden")) method = "webview";
   captureMethod = method;
   captureMethodButtons.forEach((button) => {
     const active = button.dataset.captureMethod === method;
@@ -988,14 +990,15 @@ function captureForDesignData(capture: CaptureResult, design: CapturedDesign): C
   ) || capture;
 }
 
-function selectDesignPage(designId: string, designName?: string) {
+function selectDesignPage(designId: string, designName?: string, skipDataFetch = false) {
   if (!selectedCapture) return;
   showingAllSlices = false;
   const matches = (item: CapturedDesign) => item.id === designId && (!designName || item.name === designName);
   const selectedDesign = selectedCapture.designs.find(matches);
   let pageDataMissing = false;
   if (
-    selectedDesignId === designId
+    designOverview.classList.contains("hidden")
+    && selectedDesignId === designId
     && selectedDesignName === (designName || selectedDesign?.name)
     && selectedDesign?.localPath
     && !pageDataMissing
@@ -1003,7 +1006,6 @@ function selectDesignPage(designId: string, designName?: string) {
     selectedPageMenuId = pageMenuId(selectedCapture, designId);
     renderHistory();
     renderPageList(selectedCapture);
-    return;
   }
   let design = displayedHistoryDesigns(selectedCapture).find((item) => matches(item) && item.error == null);
   if (!design) return;
@@ -1020,7 +1022,11 @@ function selectDesignPage(designId: string, designName?: string) {
   selectedDesignName = design.name;
   selectedDesignCaptureId = designDataCapture.captureId;
   selectedPageMenuId = pageMenuId(selectedCapture, design.id);
-  if (captureGroupDesigns(selectedCapture).length > 1 && pageDataMissing) {
+  overviewGroupId = null;
+  designOverview.classList.add("hidden");
+  artboardWrap.classList.remove("hidden");
+  canvasBackButton.classList.toggle("hidden", selectedCapture.designs.length <= 1);
+  if (!skipDataFetch && captureGroupDesigns(selectedCapture).length > 1 && pageDataMissing) {
     const sourceCapture = history.find((candidate) =>
       candidate.projectId === selectedCapture?.projectId
       && candidate.designs.some((item) => item.id === design.id && item.name === design.name),
@@ -1034,6 +1040,7 @@ function selectDesignPage(designId: string, designName?: string) {
   }
   if (!design.localPath) {
     // Metadata is already available: fetch only the missing bitmap.
+    pendingDesignSelection = { id: design.id, name: design.name };
     startDesignDownload(designDataCapture, design);
     return;
   }
@@ -1062,6 +1069,14 @@ function selectDesignPage(designId: string, designName?: string) {
   renderLayerSelection();
 }
 
+canvasBackButton.addEventListener("click", () => {
+  if (!selectedCapture) return;
+  overviewGroupId = selectedCapture.designs.find((design) => design.id === selectedDesignId)?.groupId || "";
+  renderDesignOverview(selectedCapture, true);
+  canvasTitle.textContent = selectedCapture.projectName;
+  showMcpLinkButton(null);
+});
+
 function designPageUrl(sourceUrl: string, designId: string): string | null {
   try {
     const url = new URL(sourceUrl);
@@ -1086,6 +1101,13 @@ function designComments(design: CapturedDesign | null): DesignComment[] {
 }
 
 function applyCanvasZoom() {
+  if (!designOverview.classList.contains("hidden")) {
+    designOverview.style.setProperty("--preview-width", `${190 * overviewZoom / 100}px`);
+    zoomInput.value = numberValue(overviewZoom);
+    zoomOutButton.disabled = overviewZoom <= MIN_CANVAS_ZOOM;
+    zoomInButton.disabled = overviewZoom >= MAX_CANVAS_ZOOM;
+    return;
+  }
   const coordinate = currentCoordinate();
   if (!coordinate) return;
   const scale = canvasZoom / 100;
@@ -1095,7 +1117,7 @@ function applyCanvasZoom() {
   artboardWrap.style.aspectRatio = `${coordinate.width} / ${coordinate.height}`;
   artboardScroll.style.setProperty("--canvas-artboard-width", `${width}px`);
   artboardScroll.style.setProperty("--canvas-artboard-height", `${height}px`);
-  zoomInput.value = numberValue(canvasZoom);
+  zoomInput.value = numberValue(activeZoom());
   zoomOutButton.disabled = canvasZoom <= MIN_CANVAS_ZOOM;
   zoomInButton.disabled = canvasZoom >= MAX_CANVAS_ZOOM;
   window.requestAnimationFrame(positionCommentPopover);
@@ -1122,6 +1144,20 @@ function centerCanvas() {
 function setCanvasZoom(nextZoom: number, anchor?: { x: number; y: number }) {
   const next = Math.max(MIN_CANVAS_ZOOM, Math.min(MAX_CANVAS_ZOOM, nextZoom));
   if (!Number.isFinite(next)) return;
+  if (!designOverview.classList.contains("hidden")) {
+    const bounds = designOverview.getBoundingClientRect();
+    const x = anchor?.x ?? bounds.left + bounds.width / 2;
+    const y = anchor?.y ?? bounds.top + bounds.height / 2;
+    const item = document.elementFromPoint(x, y)?.closest<HTMLElement>(".design-overview-item");
+    const before = item?.getBoundingClientRect();
+    overviewZoom = Math.round(next * 10) / 10;
+    applyCanvasZoom();
+    if (item && before && before.height) {
+      const after = item.getBoundingClientRect();
+      designOverview.scrollTop += after.top + (y - before.top) * after.height / before.height - y;
+    }
+    return;
+  }
   const oldBounds = artboardWrap.getBoundingClientRect();
   const anchorPoint = anchor || {
     x: artboardScroll.getBoundingClientRect().left + artboardScroll.clientWidth / 2,
@@ -1145,11 +1181,15 @@ function setCanvasZoom(nextZoom: number, anchor?: { x: number; y: number }) {
   persistCanvasViewport();
 }
 
+function activeZoom() {
+  return designOverview.classList.contains("hidden") ? canvasZoom : overviewZoom;
+}
+
 function steppedZoom(direction: -1 | 1): number {
   if (direction > 0) {
-    return CANVAS_ZOOM_STEPS.find((step) => step > canvasZoom + 0.05) || MAX_CANVAS_ZOOM;
+    return CANVAS_ZOOM_STEPS.find((step) => step > activeZoom() + 0.05) || MAX_CANVAS_ZOOM;
   }
-  return [...CANVAS_ZOOM_STEPS].reverse().find((step) => step < canvasZoom - 0.05) || MIN_CANVAS_ZOOM;
+  return [...CANVAS_ZOOM_STEPS].reverse().find((step) => step < activeZoom() - 0.05) || MIN_CANVAS_ZOOM;
 }
 
 function safeCssColor(value: string | null): string {
@@ -1624,23 +1664,37 @@ function sourceImageId(sourceUrl: string): string | null {
   }
 }
 
-function sourceProjectId(sourceUrl: string): string | null {
-  try {
-    const url = new URL(sourceUrl);
-    const hashQueryIndex = url.hash.indexOf("?");
-    const params = new URLSearchParams(hashQueryIndex >= 0 ? url.hash.slice(hashQueryIndex + 1) : url.search);
-    return params.get("project_id") || params.get("pid");
-  } catch {
-    return null;
-  }
-}
-
 function captureGroupDesigns(capture: CaptureResult): CapturedDesign[] {
   hydrateDesignGroups(capture);
   return capture.designs.filter((item) => item.error == null);
 }
 
 function hydrateDesignGroups(capture: CaptureResult) {
+  const sectors = (capture.rawMetadata || []).flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
+    const data = (raw as { data?: unknown }).data;
+    if (!data || typeof data !== "object") return [];
+    const value = (data as { sectors?: unknown }).sectors;
+    return Array.isArray(value) ? value : [];
+  });
+  const sectorImageIds = new Set<string>();
+  for (const sector of sectors) {
+    if (!sector || typeof sector !== "object") continue;
+    const item = sector as { id?: unknown; images?: unknown };
+    if (typeof item.id !== "string" || !Array.isArray(item.images)) continue;
+    for (const imageId of item.images) {
+      if (typeof imageId !== "string") continue;
+      sectorImageIds.add(imageId);
+      const design = capture.designs.find((candidate) => candidate.id === imageId);
+      if (design) design.groupId = item.id;
+    }
+  }
+  if (sectors.length) {
+    for (const design of capture.designs) {
+      if (!sectorImageIds.has(design.id)) design.groupId = null;
+    }
+    return;
+  }
   if (capture.designs.some((design) => design.groupId)) return;
   const images = (capture.rawMetadata || []).flatMap((raw) => {
     if (!raw || typeof raw !== "object") return [];
@@ -1666,6 +1720,23 @@ function hydrateDesignGroups(capture: CaptureResult) {
     const groupId = groupRoots.get(design.id);
     if (groupId) design.groupId = groupId;
   }
+}
+
+function lanhuSectors(capture: CaptureResult): Array<{ id: string; name: string; count: number }> {
+  return (capture.rawMetadata || []).flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
+    const data = (raw as { data?: unknown }).data;
+    if (!data || typeof data !== "object") return [];
+    const sectors = (data as { sectors?: unknown }).sectors;
+    if (!Array.isArray(sectors)) return [];
+    return sectors.flatMap((sector) => {
+      if (!sector || typeof sector !== "object") return [];
+      const item = sector as { id?: unknown; name?: unknown; images?: unknown };
+      return typeof item.id === "string" && typeof item.name === "string"
+        ? [{ id: item.id, name: item.name, count: Array.isArray(item.images) ? item.images.length : 0 }]
+        : [];
+    });
+  });
 }
 
 function findParentCaptureForPage(capture: CaptureResult): CaptureResult | null {
@@ -1883,6 +1954,19 @@ function renderPageList(capture: CaptureResult | null) {
     group.push(design);
     groupedDesigns.set(groupId, group);
   }
+  const sectors = capture ? lanhuSectors(capture) : [];
+  if (sectors.length) {
+    const ordered = new Map<string, CapturedDesign[]>();
+    for (const sector of sectors) {
+      const group = groupedDesigns.get(sector.id);
+      if (group?.length) ordered.set(sector.id, group);
+    }
+    const ungrouped = groupedDesigns.get("");
+    if (ungrouped?.length) ordered.set("", ungrouped);
+    for (const [groupId, group] of groupedDesigns) if (!ordered.has(groupId)) ordered.set(groupId, group);
+    groupedDesigns.clear();
+    for (const [groupId, group] of ordered) groupedDesigns.set(groupId, group);
+  }
   const stateKey = capture?.captureId || "";
   if (pageGroupStateKey !== stateKey) {
     expandedPageGroups.clear();
@@ -1893,10 +1977,12 @@ function renderPageList(capture: CaptureResult | null) {
   let pageIndex = 0;
   pageList.innerHTML = [...groupedDesigns.entries()].map(([groupId, group]) => {
     const root = groupId ? group.find((design) => design.id === groupId) : null;
-    const title = root?.name || (groupId ? `分组 ${groupId.slice(0, 8)}` : "未分组");
+    const sectorName = sectors.find((sector) => sector.id === groupId)?.name;
+    const title = sectorName || root?.name || (groupId ? `分组 ${groupId.slice(0, 8)}` : "未分组");
     const expanded = expandedPageGroups.has(groupId);
     const collapsed = !expanded;
     const downloadedCount = group.filter((design) => isDesignDownloaded(design)).length;
+    const totalCount = sectors.find((sector) => sector.id === groupId)?.count ?? group.length;
     const rows = collapsed ? "" : renderPageRows(capture, group, pageIndex);
     if (!collapsed) pageIndex += group.length;
     const pendingDesigns = group.filter((design) => !isDesignDownloaded(design));
@@ -1906,7 +1992,7 @@ function renderPageList(capture: CaptureResult | null) {
       : "";
     return `<div class="page-list-group-label${collapsed ? " is-collapsed" : ""}" data-toggle-page-group="${escapeHtml(groupId)}" role="button" tabindex="0" aria-expanded="${String(!collapsed)}">
       <span class="page-list-group-main">${iconMarkup(ChevronDown, "page-list-group-chevron")}${iconMarkup(Folder, "page-list-group-icon")}<span>${escapeHtml(title)}</span></span>
-      <span class="page-list-group-meta"><span class="page-list-group-count" title="总页面 / 已下载页面"><span class="page-list-group-total">${group.length}</span><span class="page-list-group-separator"> / </span><span class="page-list-group-downloaded">${downloadedCount}</span></span>${downloadAction}</span>
+      <span class="page-list-group-meta"><span class="page-list-group-count" title="总页面 / 已下载页面"><span class="page-list-group-total">${totalCount}</span><span class="page-list-group-separator"> / </span><span class="page-list-group-downloaded">${downloadedCount}</span></span>${downloadAction}</span>
     </div>${rows}`;
   }).join("");
 }
@@ -2016,22 +2102,6 @@ function startDesignDownload(capture: CaptureResult, design: CapturedDesign): bo
   return true;
 }
 
-async function copyPageName(name: string) {
-  try {
-    await navigator.clipboard.writeText(name);
-  } catch {
-    const textarea = document.createElement("textarea");
-    textarea.value = name;
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.append(textarea);
-    textarea.select();
-    document.execCommand("copy");
-    textarea.remove();
-  }
-  setStatus("页面名称已复制", "success");
-}
-
 function displayedHistoryDesigns(capture: CaptureResult): CapturedDesign[] {
   hydrateDesignGroups(capture);
   return capture.designs
@@ -2107,6 +2177,11 @@ pageList.addEventListener("click", (event) => {
   if (groupDownloadTarget && selectedCapture) {
     event.stopPropagation();
     const groupId = groupDownloadTarget.dataset.downloadGroupId || "";
+    overviewGroupId = groupId;
+    selectedDesignId = null;
+    selectedDesignName = null;
+    selectedPageMenuId = null;
+    renderPageList(selectedCapture);
     if (activeGroupDownloads.has(groupId)) return;
     const group = selectedCapture.designs.filter((design) => design.error == null && (design.groupId || "") === groupId);
     const designIds = group.filter((design) => !isDesignDownloaded(design)).map((design) => design.id);
@@ -2124,11 +2199,16 @@ pageList.addEventListener("click", (event) => {
   const groupTarget = (event.target as HTMLElement).closest<HTMLElement>("[data-toggle-page-group]");
   if (groupTarget) {
     const groupId = groupTarget.dataset.togglePageGroup || "";
+    selectedDesignId = null;
+    selectedDesignName = null;
+    selectedPageMenuId = null;
     const isExpanded = expandedPageGroups.has(groupId);
+    overviewGroupId = isExpanded ? null : groupId;
     expandedPageGroups.clear();
     if (!isExpanded) expandedPageGroups.add(groupId);
     persistExpandedPageGroups(selectedCapture);
     renderPageList(selectedCapture);
+    if (selectedCapture) renderDesignOverview(selectedCapture);
     return;
   }
   const downloadTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-download-design-id]");
@@ -2152,7 +2232,7 @@ pageList.addEventListener("click", (event) => {
       && (!target.dataset.selectDesignName || item.name === target.dataset.selectDesignName),
     );
     if (design && !isDesignDownloaded(design)) {
-      void copyPageName(design.name);
+      selectDesignPage(target.dataset.selectDesignId, target.dataset.selectDesignName);
       return;
     }
     selectDesignPage(target.dataset.selectDesignId, target.dataset.selectDesignName);
@@ -2161,7 +2241,9 @@ pageList.addEventListener("click", (event) => {
 
 pageListToggle.addEventListener("click", () => {
   pageGroupCollapsed = !pageGroupCollapsed;
+  overviewGroupId = null;
   renderPageList(selectedCapture);
+  if (selectedCapture) renderDesignOverview(selectedCapture);
 });
 
 function renderCaptureAttempt(attempt: CaptureAttempt) {
@@ -2797,6 +2879,7 @@ function renderLayerSelection() {
 }
 
 function renderCapture(capture: CaptureResult) {
+  overviewGroupId = null;
   setSelectedHistoryKey(captureSourceKey(capture.sourceUrl));
   selectedCapture = capture;
   const folderPages = displayedHistoryDesigns(capture);
@@ -2810,6 +2893,7 @@ function renderCapture(capture: CaptureResult) {
   hoveredLayerId = null;
   hitStack = null;
   renderLayerMeasurements();
+  renderDesignOverview(capture);
   showSliceExportPanel(null);
   designInspector.classList.remove("details-open");
   inspectorDetails.classList.add("hidden");
@@ -2852,6 +2936,46 @@ function renderCapture(capture: CaptureResult) {
   renderCommentMarkers(capture);
   renderLayerSelection();
 }
+
+function renderDesignOverview(capture: CaptureResult, force = false) {
+  const selectedGroupDesigns = capture.designs.filter((design) =>
+    (design.groupId || "") === overviewGroupId,
+  );
+  const overview = !isSinglePageSource(capture.sourceUrl)
+    && overviewGroupId !== null
+    && selectedGroupDesigns.length > 0
+    && (force || selectedGroupDesigns.every((design) => isDesignDownloaded(design)));
+  if (overview) {
+    selectedDesignId = null;
+    selectedDesignName = null;
+    selectedPageMenuId = null;
+    renderPageList(capture);
+  }
+  designOverview.classList.toggle("hidden", !overview);
+  artboardWrap.classList.toggle("hidden", overview);
+  canvasBackButton.classList.toggle("hidden", overview || capture.designs.length <= 1);
+  if (!overview) {
+    designOverview.replaceChildren();
+    return;
+  }
+  const key = JSON.stringify([capture.captureId, overviewGroupId]);
+  const previousTop = designOverview.dataset.group === key ? designOverview.scrollTop : 0;
+  designOverview.dataset.group = key;
+  const designs = displayedHistoryDesigns(capture).filter((design) => (design.groupId || "") === overviewGroupId);
+  designOverview.innerHTML = designs.map((design) => `
+    <button class="design-overview-item" type="button" data-overview-design-id="${escapeHtml(design.id)}" data-overview-design-name="${escapeHtml(design.name)}" title="${escapeHtml(design.name)}">
+      <span class="design-overview-label">${escapeHtml(design.name)}</span>
+      <span class="design-overview-preview"><img src="${escapeHtml(design.remoteUrl)}" alt="" loading="lazy" draggable="false" /></span>
+    </button>`).join("");
+  applyCanvasZoom();
+  designOverview.scrollTop = previousTop;
+}
+
+designOverview.addEventListener("click", (event) => {
+  const target = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-overview-design-id]");
+  if (!target) return;
+  selectDesignPage(target.dataset.overviewDesignId || "", target.dataset.overviewDesignName);
+});
 
 function renderLayerMeasurements() {
   layerMeasurements.replaceChildren();
@@ -2921,7 +3045,7 @@ function updateCapturedSlices(capture: CaptureResult) {
   history = dedupeHistory([mergedCapture, ...history.filter((item) => captureSourceKey(item.sourceUrl) !== key)]);
   if (selectedHistoryKey === key) {
     selectedCapture = mergedCapture;
-    if (!mergedCapture.designs.some((item) =>
+    if (selectedDesignId && !mergedCapture.designs.some((item) =>
       item.id === selectedDesignId
       && (!selectedDesignName || item.name === selectedDesignName)
       && item.localPath
@@ -2941,11 +3065,17 @@ function updateCapturedSlices(capture: CaptureResult) {
       if (group.length && group.every((design) => isDesignDownloaded(design))) activeGroupDownloads.delete(groupId);
     }
     renderPageList(mergedCapture);
+    if (overviewGroupId !== null) renderDesignOverview(mergedCapture);
     const selectedPage = selectedDesignId
       ? mergedCapture.designs.find((design) =>
         design.id === selectedDesignId && (!selectedDesignName || design.name === selectedDesignName),
       )
       : null;
+    if (selectedPage?.localPath && selectedPage.id === selectedDesignId) {
+      pendingDesignSelection = null;
+      selectDesignPage(selectedPage.id, selectedPage.name, true);
+      return;
+    }
     if (
       selectedPage?.localPath
       && !selectedPage.layers?.length
@@ -3375,8 +3505,6 @@ async function startCapture(sourceUrl = urlInput.value.trim(), options: StartCap
   const normalizedUrl = parsed.toString();
   if (options.recordHistory !== false) rememberLinkHistoryUrl(normalizedUrl);
   const key = captureSourceKey(normalizedUrl);
-  favoriteLinkRequests.add(key);
-  applyFavoriteSelection(normalizedUrl);
   if (activeCaptureKey && activeCaptureKey !== key) {
     renderHistory();
     scrollHistoryEntryIntoView(activeCaptureKey);
@@ -3690,16 +3818,19 @@ zoomOutButton.addEventListener("click", () => setCanvasZoom(steppedZoom(-1)));
 zoomInButton.addEventListener("click", () => setCanvasZoom(steppedZoom(1)));
 zoomInput.addEventListener("change", () => setCanvasZoom(Number(zoomInput.value)));
 zoomInput.addEventListener("blur", () => {
-  zoomInput.value = numberValue(canvasZoom);
+  zoomInput.value = numberValue(activeZoom());
 });
 
 artboardScroll.addEventListener(
   "wheel",
   (event) => {
+    const overview = !designOverview.classList.contains("hidden");
+    const zoom = event.ctrlKey || (overview && event.metaKey);
+    if (overview && !zoom) return;
     event.preventDefault();
-    if (event.ctrlKey) {
+    if (zoom) {
       const factor = Math.exp(-event.deltaY * 0.006);
-      setCanvasZoom(canvasZoom * factor, { x: event.clientX, y: event.clientY });
+      setCanvasZoom(activeZoom() * factor, { x: event.clientX, y: event.clientY });
       return;
     }
     canvasPanX -= event.deltaX;

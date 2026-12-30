@@ -49,6 +49,10 @@ pub struct CapturedDesign {
     pub width: Option<f64>,
     pub height: Option<f64>,
     #[serde(default)]
+    pub position_x: Option<f64>,
+    #[serde(default)]
+    pub position_y: Option<f64>,
+    #[serde(default)]
     pub coordinate_space: Option<DesignCoordinateSpace>,
     pub update_time: Option<String>,
     pub has_comment: bool,

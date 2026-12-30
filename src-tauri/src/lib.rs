@@ -119,6 +119,10 @@ struct LanhuDesignPayload {
     width: Option<f64>,
     height: Option<f64>,
     #[serde(default)]
+    position_x: Option<f64>,
+    #[serde(default)]
+    position_y: Option<f64>,
+    #[serde(default)]
     coordinate_space: Option<DesignCoordinateSpace>,
     url: String,
     update_time: Option<String>,
@@ -1475,6 +1479,18 @@ async fn fetch_lanhu_project(
     let mut raw_metadata = vec![response.clone()];
     let mut project = project_from_response(&response, route, source_url, None)?;
 
+    // The project page hierarchy is returned by a separate endpoint. Keep it
+    // with the capture metadata so the sidebar can reproduce Lanhu's folders.
+    if let Some(project_id) = route.project_id.as_deref() {
+        let sectors_url = Url::parse_with_params(
+            "https://lanhuapp.com/api/project/project_sectors",
+            [("project_id", project_id)],
+        ).map_err(|error| format!("蓝湖分组接口地址无效：{error}"))?;
+        if let Ok(sectors) = request_lanhu_json(&client, sectors_url).await {
+            raw_metadata.push(sectors);
+        }
+    }
+
     // The image endpoint is needed for the selected page's layers, while the
     // project endpoint gives us sibling page metadata without downloading
     // their bitmaps. Some editor links omit `child`, so image_id alone is
@@ -1788,6 +1804,8 @@ fn captured_design_metadata(design: &LanhuDesignPayload) -> CapturedDesign {
         group_id: design.group_id.clone(),
         width: design.width,
         height: design.height,
+        position_x: design.position_x,
+        position_y: design.position_y,
         coordinate_space: design.coordinate_space.clone(),
         update_time: design.update_time.clone(),
         has_comment: design.has_comment.unwrap_or(!design.comments.is_empty()),
@@ -1809,6 +1827,35 @@ fn failed_design_count(designs: &[CapturedDesign]) -> usize {
 }
 
 fn hydrate_capture_design_groups(capture: &mut CaptureResult) {
+    // Prefer Lanhu's project sectors when they are available. They represent
+    // the left sidebar folders and include pages that have no image `group`.
+    let mut sector_image_ids = HashSet::<String>::new();
+    let mut has_sectors = false;
+    for raw in &capture.raw_metadata {
+        let Some(sectors) = raw
+            .get("data")
+            .and_then(|data| data.get("sectors"))
+            .and_then(serde_json::Value::as_array)
+        else { continue };
+        has_sectors = true;
+        for sector in sectors {
+            let Some(group_id) = sector.get("id").and_then(serde_json::Value::as_str) else { continue };
+            let Some(images) = sector.get("images").and_then(serde_json::Value::as_array) else { continue };
+            for image_id in images.iter().filter_map(serde_json::Value::as_str) {
+                sector_image_ids.insert(image_id.to_string());
+                if let Some(design) = capture.designs.iter_mut().find(|design| design.id == image_id) {
+                    design.group_id = Some(group_id.to_string());
+                }
+            }
+        }
+    }
+    if has_sectors {
+        for design in &mut capture.designs {
+            if !sector_image_ids.contains(&design.id) {
+                design.group_id = None;
+            }
+        }
+    }
     let mut roots = HashMap::<String, String>::new();
     for raw in &capture.raw_metadata {
         let Some(images) = raw
@@ -1838,8 +1885,10 @@ fn hydrate_capture_design_groups(capture: &mut CaptureResult) {
         }
     }
     for design in &mut capture.designs {
-        if let Some(group_id) = roots.get(&design.id) {
-            design.group_id = Some(group_id.clone());
+        if design.group_id.is_none() {
+            if let Some(group_id) = roots.get(&design.id) {
+                design.group_id = Some(group_id.clone());
+            }
         }
     }
 }
@@ -2262,6 +2311,8 @@ async fn download_saved_designs(
                 group_id: source.group_id.clone(),
                 width: source.width,
                 height: source.height,
+                position_x: source.position_x,
+                position_y: source.position_y,
                 coordinate_space: source.coordinate_space.clone(),
                 url: source.remote_url.clone(),
                 update_time: source.update_time.clone(),

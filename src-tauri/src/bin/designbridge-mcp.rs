@@ -1111,6 +1111,8 @@ mod tests {
             id: "design-1".to_string(),
             name: "Screen".to_string(),
             group_id: None,
+            position_x: None,
+            position_y: None,
             width: Some(187.5),
             height: Some(693.0),
             coordinate_space: Some(DesignCoordinateSpace {

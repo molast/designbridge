@@ -551,6 +551,8 @@ pub(crate) fn design_from_value(
         ),
         width: value_number(value, &["width", "w"]),
         height: value_number(value, &["height", "h"]),
+        position_x: value_number(value, &["position_x", "positionX", "x"]),
+        position_y: value_number(value, &["position_y", "positionY", "y"]),
         coordinate_space: None,
         url,
         update_time: value_string(value, &["update_time", "updateTime"]),
