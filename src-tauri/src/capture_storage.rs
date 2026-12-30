@@ -1,5 +1,16 @@
 use super::*;
 
+// Older captures counted intentionally skipped images as retryable failures.
+pub(crate) fn normalize_skipped_slices(slices: &mut [CapturedSlice], failures: &mut usize) {
+    for slice in slices {
+        if slice.error.as_deref() == Some("切图为空像素或 1 × 1 px，无法生成预览") {
+            slice.skipped = true;
+            slice.error = None;
+            *failures = failures.saturating_sub(1);
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn list_saved_captures(app: tauri::AppHandle) -> Result<Vec<CaptureResult>, String> {
     let root = app
@@ -24,6 +35,10 @@ pub(crate) async fn list_saved_captures(app: tauri::AppHandle) -> Result<Vec<Cap
             continue;
         };
         if let Ok(mut capture) = serde_json::from_slice::<CaptureResult>(&bytes) {
+            normalize_skipped_slices(&mut capture.slices, &mut capture.slice_failed_count);
+            for design in &mut capture.designs {
+                normalize_skipped_slices(&mut design.slices, &mut design.slice_failed_count);
+            }
             normalize_legacy_layer_frames(&mut capture.layers);
             normalize_legacy_layer_radius(&mut capture.layers);
             // Older captures treated metadata-only sibling pages as failures.
@@ -33,9 +48,49 @@ pub(crate) async fn list_saved_captures(app: tauri::AppHandle) -> Result<Vec<Cap
         }
     }
 
-    captures.sort_by_key(|capture| Reverse(capture.captured_at));
-    captures.truncate(30);
+    retain_recent_captures(&mut captures);
     Ok(captures)
+}
+
+// The history limit applies to visible entries, not their downloaded pages.
+pub(crate) fn retain_recent_captures(captures: &mut Vec<CaptureResult>) {
+    captures.sort_by_key(|capture| Reverse((capture.captured_at, capture.capture_id.clone())));
+    let single = |capture: &CaptureResult| {
+        Url::parse(&capture.source_url).ok().is_some_and(|url| lanhu_route(&url).single_page)
+    };
+    let mut children = HashSet::new();
+    for project in captures.iter().filter(|item| !single(item)) {
+        for design in &project.designs {
+            children.insert((project.project_id.clone(), design.id.clone()));
+        }
+    }
+    let mut remaining = 30;
+    let mut seen = HashSet::new();
+    captures.retain_mut(|capture| {
+        if single(capture) {
+            if let Some(design) = capture.designs.first() {
+                let key = (capture.project_id.clone(), design.id.clone());
+                if children.contains(&key) {
+                    capture.raw_metadata.clear();
+                    return seen.insert(key);
+                }
+            }
+        }
+        if remaining == 0 {
+            return false;
+        }
+        remaining -= 1;
+        true
+    });
+    let retained: HashSet<_> = captures.iter().filter(|item| !single(item))
+        .flat_map(|item| item.designs.iter().map(|d| (item.project_id.clone(), d.id.clone())))
+        .collect();
+    captures.retain(|item| {
+        !single(item) || item.designs.first().is_none_or(|d| {
+            let key = (item.project_id.clone(), d.id.clone());
+            !children.contains(&key) || retained.contains(&key)
+        })
+    });
 }
 
 #[tauri::command]

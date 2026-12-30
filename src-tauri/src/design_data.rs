@@ -78,6 +78,8 @@ pub struct CapturedDesign {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapturedSlice {
+    #[serde(default)]
+    pub skipped: bool,
     pub id: String,
     pub name: String,
     pub width: Option<f64>,

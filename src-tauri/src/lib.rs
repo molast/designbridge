@@ -1481,7 +1481,7 @@ async fn fetch_lanhu_project(
 
     // The project page hierarchy is returned by a separate endpoint. Keep it
     // with the capture metadata so the sidebar can reproduce Lanhu's folders.
-    if let Some(project_id) = route.project_id.as_deref() {
+    if let Some(project_id) = route.project_id.as_deref().filter(|_| !route.single_page) {
         let sectors_url = Url::parse_with_params(
             "https://lanhuapp.com/api/project/project_sectors",
             [("project_id", project_id)],
@@ -1919,6 +1919,7 @@ async fn download_slice(
 ) -> Option<CapturedSlice> {
     let density_dir = output_dir.join("mipmap-xxhdpi");
     let mut captured = CapturedSlice {
+        skipped: false,
         id: slice.id,
         name: slice.name,
         width: slice.width,
@@ -1973,7 +1974,7 @@ async fn download_slice(
         }
     };
     if should_skip_slice(&decoded) {
-        captured.error = Some("切图为空像素或 1 × 1 px，无法生成预览".to_string());
+        captured.skipped = true;
         return Some(captured);
     }
 
@@ -2038,19 +2039,19 @@ async fn write_capture_metadata(
     Ok(true)
 }
 
-async fn download_slices_in_background(
+async fn download_page_slices(
     app: tauri::AppHandle,
     client: Client,
     output_dir: PathBuf,
     mut result: CaptureResult,
     pending_slices: Vec<LanhuSlicePayload>,
     design_id: String,
-) {
+) -> Result<CaptureResult, String> {
     let total = pending_slices.len();
     let mut slices = Vec::with_capacity(total);
     for (index, slice) in pending_slices.into_iter().enumerate() {
         if capture_cancelled(&app.state::<CaptureRuntime>(), &result.capture_id) {
-            return;
+            return Err("下载已取消".into());
         }
         let design_dir = design_output_dir(&output_dir, &design_id);
         if let Some(captured) = download_slice(
@@ -2083,7 +2084,7 @@ async fn download_slices_in_background(
         .iter()
         .filter(|slice| slice.local_path.is_some())
         .count();
-    result.slice_failed_count = slices.iter().filter(|slice| slice.error.is_some()).count();
+    result.slice_failed_count = slices.iter().filter(|slice| !slice.skipped && slice.error.is_some()).count();
     result.slices = slices;
     result.slices_complete = true;
     if let Some(design) = result.designs.iter_mut().find(|design| design.id == design_id) {
@@ -2094,21 +2095,32 @@ async fn download_slices_in_background(
         design.slices_complete = true;
     }
 
-    match write_capture_metadata(&app, &result.capture_id, &output_dir, &result).await {
-        Ok(true) => {
-            if Url::parse(&result.source_url)
-                .ok()
-                .is_some_and(|url| lanhu_route(&url).single_page)
-            {
-                if let Err(error) = persist_page_into_collection(&app, &result).await {
-                    eprintln!("failed to persist page slices into collection: {error}");
-                }
-            }
-            let _ = app.emit("capture-updated", result);
-        }
-        Ok(false) => {}
-        Err(error) => eprintln!("failed to persist background slices: {error}"),
+    if !write_capture_metadata(&app, &result.capture_id, &output_dir, &result).await? {
+        return Err("下载已取消".into());
     }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn download_group_page(app: tauri::AppHandle, url: String) -> Result<CaptureResult, String> {
+    let source = lanhu_url(&url)?;
+    let route = lanhu_route(&source);
+    if !route.single_page || route.project_id.is_none() || route.image_id.is_none() {
+        return Err("缺少蓝湖项目或页面 ID".into());
+    }
+    let window = app.get_webview_window("main").ok_or("无法读取主窗口登录态")?;
+    let origin = Url::parse("https://lanhuapp.com/").unwrap();
+    let cookie = cookie_header(&window, &origin)?.unwrap_or_default();
+    let id = capture_id();
+    let project = fetch_lanhu_project(&app, &id, &url, &route, &cookie, "").await?;
+    if project.designs.first().map(|d| &d.id) != route.image_id.as_ref() {
+        return Err("蓝湖返回的设计稿与请求页面不匹配".into());
+    }
+    // Keep the page as an independent exportable capture. A group download
+    // must not emit the navigation events used by an interactive capture.
+    let mut page = save_project(&app, &id, &url, project, true).await?;
+    page.raw_metadata.clear();
+    Ok(page)
 }
 
 async fn persist_project(
@@ -2116,6 +2128,16 @@ async fn persist_project(
     capture_id: &str,
     source_url: &str,
     project: LanhuProjectPayload,
+) -> Result<CaptureResult, String> {
+    save_project(app, capture_id, source_url, project, false).await
+}
+
+async fn save_project(
+    app: &tauri::AppHandle,
+    capture_id: &str,
+    source_url: &str,
+    project: LanhuProjectPayload,
+    wait_for_slices: bool,
 ) -> Result<CaptureResult, String> {
     let LanhuProjectPayload {
         resolved_url,
@@ -2209,17 +2231,36 @@ async fn persist_project(
         layers,
     };
 
-    write_capture_metadata(app, capture_id, &output_dir, &result).await?;
+    if !write_capture_metadata(app, capture_id, &output_dir, &result).await? {
+        return Err("下载已取消".into());
+    }
 
     if !pending_slices.is_empty() {
-        tauri::async_runtime::spawn(download_slices_in_background(
+        let download = download_page_slices(
             app.clone(),
             client,
             output_dir,
             result.clone(),
             pending_slices,
-            primary_design_id.expect("slice downloads require a design"),
-        ));
+            primary_design_id.ok_or("切图缺少所属设计稿")?,
+        );
+        if wait_for_slices {
+            return download.await;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            match download.await {
+                Ok(page) => {
+                    if Url::parse(&page.source_url).ok().is_some_and(|url| lanhu_route(&url).single_page) {
+                        if let Err(error) = persist_page_into_collection(&app, &page).await {
+                            eprintln!("failed to persist page slices into collection: {error}");
+                        }
+                    }
+                    let _ = app.emit("capture-updated", page);
+                }
+                Err(error) => eprintln!("failed to persist background slices: {error}"),
+            }
+        });
     }
     Ok(result)
 }
@@ -2504,6 +2545,7 @@ pub fn run() {
             start_browser_extension_capture,
             cancel_lanhu_capture,
             download_saved_designs,
+            download_group_page,
             list_saved_captures,
             check_for_update,
             export_slice_variants,

@@ -141,10 +141,13 @@
                     <div id="mcp-link-root"></div>
                     <div class="canvas-zoom" aria-label="画布缩放">
                       <button id="zoom-out-button" type="button" aria-label="缩小画布" title="缩小">−</button>
-                      <label>
-                        <input id="zoom-input" type="number" min="4" max="400" step="1" value="100" aria-label="画布缩放百分比" />
-                        <span>%</span>
-                      </label>
+                      <div class="zoom-picker">
+                        <label>
+                          <input id="zoom-input" type="number" min="4" max="400" step="1" value="100" aria-label="画布缩放百分比" aria-controls="zoom-presets" aria-expanded="false" />
+                          <span>%</span>
+                        </label>
+                        <div id="zoom-presets" class="zoom-presets hidden" role="group" aria-label="快速缩放"></div>
+                      </div>
                       <button id="zoom-in-button" type="button" aria-label="放大画布" title="放大">+</button>
                     </div>
                   </div>

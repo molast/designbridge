@@ -1908,13 +1908,13 @@ h2 {
   height: 30px;
   display: grid;
   grid-template-columns: 28px 64px 28px;
-  overflow: hidden;
   background: #ffffff;
   border: 1px solid #cdd1d4;
   border-radius: 5px;
 }
 
-.canvas-zoom button {
+.canvas-zoom > button {
+  border-radius: 4px;
   width: 28px;
   height: 28px;
   display: grid;
@@ -1927,12 +1927,61 @@ h2 {
   line-height: 1;
 }
 
-.canvas-zoom button:hover:not(:disabled) {
+.canvas-zoom > button:hover:not(:disabled) {
   background: #f0f2f3;
 }
 
-.canvas-zoom button:disabled {
+.canvas-zoom > button:disabled {
   color: #b9bdc0;
+}
+
+.zoom-picker {
+  position: relative;
+}
+
+.zoom-picker:hover label,
+.zoom-picker:focus-within label {
+  background: #e9f1ff;
+}
+
+.zoom-picker:hover label :is(input, span),
+.zoom-picker:focus-within label :is(input, span) {
+  color: #3078f6;
+}
+
+.zoom-presets {
+  position: absolute;
+  top: 100%;
+  right: -28px;
+  width: 122px;
+  padding: 5px;
+  border: 1px solid #dadddf;
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(24, 29, 34, 0.14);
+}
+
+.zoom-presets button {
+  display: block;
+  width: 100%;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  color: #34383c;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.zoom-presets button[aria-pressed="true"] {
+  color: #3078f6;
+  font-weight: 650;
+}
+
+.zoom-presets button:hover,
+.zoom-presets button:focus-visible {
+  background: #e9f1ff;
 }
 
 .canvas-zoom label {

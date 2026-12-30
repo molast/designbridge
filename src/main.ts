@@ -114,6 +114,7 @@ type CapturedDesign = {
 };
 
 type CapturedSlice = {
+  skipped?: boolean;
   id: string;
   name: string;
   width: number | null;
@@ -318,6 +319,7 @@ const artboardScroll = document.querySelector<HTMLElement>("#artboard-scroll")!;
 const artboardWrap = document.querySelector<HTMLElement>("#artboard-wrap")!;
 const artboardImage = document.querySelector<HTMLImageElement>("#artboard-image")!;
 const designOverview = document.querySelector<HTMLElement>("#design-overview")!;
+const canvasActions = document.querySelector<HTMLElement>(".canvas-actions")!;
 const canvasBackButton = document.querySelector<HTMLButtonElement>("#canvas-back")!;
 const sliceOutlines = document.querySelector<HTMLElement>("#slice-outlines")!;
 const commentMarkers = document.querySelector<HTMLElement>("#comment-markers")!;
@@ -408,7 +410,7 @@ let installedBrowserExtensionPath: string | null = null;
 
 const MIN_CANVAS_ZOOM = 4;
 const MAX_CANVAS_ZOOM = 400;
-const CANVAS_ZOOM_STEPS = [4, 8, 12.5, 25, 50, 75, 100, 125, 150, 200, 300, 400];
+const CANVAS_ZOOM_STEP = 16;
 const CANVAS_VIEWPORT_STORAGE_KEY = "designbridge.canvas.viewport.v2";
 const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 420;
@@ -427,9 +429,9 @@ let showingAllSlices = false;
 let linkHistoryEntries: LinkHistoryEntry[] = loadLinkHistory();
 let favoriteDesignKeys = loadFavoriteDesignKeys();
 
-function loadCanvasViewport(): { zoom: number; panX: number; panY: number; initialized: boolean } {
+function loadCanvasViewport(key: string): { zoom: number; panX: number; panY: number; initialized: boolean } {
   try {
-    const value = JSON.parse(storedValue(CANVAS_VIEWPORT_STORAGE_KEY) || "null");
+    const value = JSON.parse(storedValue(key) || "null");
     if (!value || typeof value !== "object") throw new Error("invalid viewport");
     const zoom = Number(value.zoom);
     const panX = Number(value.panX);
@@ -445,15 +447,39 @@ function loadCanvasViewport(): { zoom: number; panX: number; panY: number; initi
   }
 }
 
-function persistCanvasViewport() {
-  storeValue(CANVAS_VIEWPORT_STORAGE_KEY, JSON.stringify({ zoom: canvasZoom, panX: canvasPanX, panY: canvasPanY }));
+// The old shared viewport is a read-only starting point for untouched pages.
+let initialCanvasViewport = loadCanvasViewport(CANVAS_VIEWPORT_STORAGE_KEY);
+let activeViewportKey: string | null = null;
+let canvasPositionInitialized = false;
+
+function pageViewportKey(capture: CaptureResult, design: CapturedDesign): string {
+  const project = capture.projectId || captureSourceKey(capture.sourceUrl);
+  return `designbridge.canvas.viewport.v3:${JSON.stringify([project, design.id])}`;
 }
 
-const storedCanvasViewport = loadCanvasViewport();
-canvasZoom = storedCanvasViewport.zoom;
-canvasPanX = storedCanvasViewport.panX;
-canvasPanY = storedCanvasViewport.panY;
-let canvasPositionInitialized = storedCanvasViewport.initialized;
+function restoreCanvasViewport(capture: CaptureResult, design: CapturedDesign) {
+  activeViewportKey = pageViewportKey(capture, design);
+  canvasActions.classList.remove("hidden");
+  artboardWrap.classList.remove("hidden");
+  canvasBackButton.classList.toggle("hidden", capture.designs.length <= 1);
+  const stored = loadCanvasViewport(activeViewportKey);
+  const viewport = stored.initialized ? stored : initialCanvasViewport;
+  canvasZoom = viewport.zoom;
+  canvasPanX = viewport.panX;
+  canvasPanY = viewport.panY;
+  canvasPositionInitialized = viewport.initialized;
+  panState = null;
+  artboardImage.classList.remove("is-panning");
+  applyCanvasZoom();
+  if (!canvasPositionInitialized && design.coordinateSpace) centerCanvas();
+  else applyCanvasPan();
+}
+
+function persistCanvasViewport() {
+  if (!activeViewportKey || !designOverview.classList.contains("hidden")) return;
+  canvasPositionInitialized = true;
+  storeValue(activeViewportKey, JSON.stringify({ zoom: canvasZoom, panX: canvasPanX, panY: canvasPanY }));
+}
 
 function loadFavoriteDesignKeys(): Set<string> {
   const migrationKey = "designbridge.favorite-pages.v2-migrated";
@@ -948,7 +974,7 @@ function currentDesign(capture: CaptureResult | null = selectedCapture): Capture
     const sourceDesign = sourceCapture?.designs.find((design) =>
       design.id === selected.id && design.name === selected.name && design.error == null,
     );
-    if (sourceDesign && (sourceDesign.layers?.length || sourceDesign.slices?.length)) return sourceDesign;
+    if (sourceDesign?.localPath) return sourceDesign;
   }
   if (selected?.localPath) return selected;
 
@@ -969,7 +995,29 @@ function currentDesign(capture: CaptureResult | null = selectedCapture): Capture
   return selected || group.find((item) => item.localPath && item.error == null) || null;
 }
 
+function savedPage(capture: CaptureResult, design: CapturedDesign) {
+  return history.find((page) =>
+    page.projectId === capture.projectId && page.designs.length === 1
+    && page.designs[0].id === design.id && page.designs[0].localPath
+    && !page.designs[0].error && isSinglePageSource(page.sourceUrl),
+  );
+}
+
+function skippedSliceCount(slices: CapturedSlice[]): number {
+  return slices.filter((slice) => slice.skipped).length;
+}
+
+function pageDownloadComplete(page: CaptureResult | undefined): boolean {
+  return Boolean(page && page.designs[0]?.localPath && !page.designs[0].error
+    && page.slicesComplete && !page.sliceFailedCount
+    && page.sliceDownloadedCount + skippedSliceCount(page.slices) === page.sliceTotalCount
+    && page.slices.length === page.sliceTotalCount
+    && page.slices.every((slice) => !slice.error && (slice.localPath || slice.skipped)));
+}
+
 function captureForDesignData(capture: CaptureResult, design: CapturedDesign): CaptureResult {
+  const page = savedPage(capture, design);
+  if (page) return page;
   const hasCompleteDesign = capture.designs.some((item) =>
     item.id === design.id
     && item.name === design.name
@@ -1015,7 +1063,7 @@ function selectDesignPage(designId: string, designName?: string, skipDataFetch =
   );
   if (persistedDesign) design = persistedDesign;
   pageDataMissing = selectedCapture.dataVersion && selectedCapture.dataVersion >= 5
-    ? !(design.layers?.length)
+    ? !design.layers?.length && !(isSinglePageSource(designDataCapture.sourceUrl) && pageDownloadComplete(designDataCapture))
     : false;
   // Keep navigation state visible while an uncached page is being fetched.
   selectedDesignId = designId;
@@ -1024,8 +1072,7 @@ function selectDesignPage(designId: string, designName?: string, skipDataFetch =
   selectedPageMenuId = pageMenuId(selectedCapture, design.id);
   overviewGroupId = null;
   designOverview.classList.add("hidden");
-  artboardWrap.classList.remove("hidden");
-  canvasBackButton.classList.toggle("hidden", selectedCapture.designs.length <= 1);
+
   if (!skipDataFetch && captureGroupDesigns(selectedCapture).length > 1 && pageDataMissing) {
     const sourceCapture = history.find((candidate) =>
       candidate.projectId === selectedCapture?.projectId
@@ -1060,8 +1107,8 @@ function selectDesignPage(designId: string, designName?: string, skipDataFetch =
   canvasTitle.textContent = design.name;
   artboardImage.alt = design.name;
   artboardImage.src = source || "";
-  applyCanvasPan();
-  applyCanvasZoom();
+  restoreCanvasViewport(selectedCapture, design);
+  renderResultMeta(selectedCapture);
   updatePlatformPicker(selectedCapture);
   showMcpLinkButton(designMcpTarget(selectedCapture, design));
   renderSliceOutlines(selectedCapture);
@@ -1070,8 +1117,10 @@ function selectDesignPage(designId: string, designName?: string, skipDataFetch =
 }
 
 canvasBackButton.addEventListener("click", () => {
-  if (!selectedCapture) return;
-  overviewGroupId = selectedCapture.designs.find((design) => design.id === selectedDesignId)?.groupId || "";
+  if (!selectedCapture || !selectedDesignId || !activeViewportKey) return;
+  const page = selectedCapture.designs.find((design) => design.id === selectedDesignId);
+  if (!page || activeViewportKey !== pageViewportKey(selectedCapture, page)) return;
+  overviewGroupId = page.groupId || "";
   renderDesignOverview(selectedCapture, true);
   canvasTitle.textContent = selectedCapture.projectName;
   showMcpLinkButton(null);
@@ -1101,6 +1150,9 @@ function designComments(design: CapturedDesign | null): DesignComment[] {
 }
 
 function applyCanvasZoom() {
+  for (const button of zoomPresetButtons) {
+    button.setAttribute("aria-pressed", String(Number(button.value) === activeZoom()));
+  }
   if (!designOverview.classList.contains("hidden")) {
     designOverview.style.setProperty("--preview-width", `${190 * overviewZoom / 100}px`);
     zoomInput.value = numberValue(overviewZoom);
@@ -1185,13 +1237,6 @@ function activeZoom() {
   return designOverview.classList.contains("hidden") ? canvasZoom : overviewZoom;
 }
 
-function steppedZoom(direction: -1 | 1): number {
-  if (direction > 0) {
-    return CANVAS_ZOOM_STEPS.find((step) => step > activeZoom() + 0.05) || MAX_CANVAS_ZOOM;
-  }
-  return [...CANVAS_ZOOM_STEPS].reverse().find((step) => step < activeZoom() - 0.05) || MIN_CANVAS_ZOOM;
-}
-
 function safeCssColor(value: string | null): string {
   if (!value) return "transparent";
   const valid = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|hsla?\([\d\s.,%]+\))$/i.test(value.trim());
@@ -1244,7 +1289,18 @@ function showPreview(key: string) {
   if (index >= 0) showPhotoPreview({ items, index });
 }
 
-function setStatus(label: string, tone: "idle" | "working" | "success" | "error" = "idle") {
+type GroupDownloadStatus = {
+  key: string;
+  captureId: string;
+  groupId: string;
+  firstError: string;
+  skipped: number;
+};
+
+let statusDownload: GroupDownloadStatus | null = null;
+
+function setStatus(label: string, tone: "idle" | "working" | "success" | "error" = "idle", download: GroupDownloadStatus | null = null) {
+  statusDownload = download;
   appStatus.className = `app-status ${tone}`;
   const statusLabel = appStatus.querySelector<HTMLElement>("span:last-child")!;
   statusLabel.textContent = label;
@@ -1628,10 +1684,13 @@ function beginBrowserCapture(request: BrowserCaptureRequested) {
 
 function dedupeHistory(captures: CaptureResult[]): CaptureResult[] {
   const sorted = [...captures].sort((a, b) => b.capturedAt - a.capturedAt);
-  return sorted.filter(
-    (capture, index) =>
-      sorted.findIndex((candidate) => captureSourceKey(candidate.sourceUrl) === captureSourceKey(capture.sourceUrl)) === index,
-  );
+  const seen = new Set<string>();
+  return sorted.filter((capture) => {
+    const key = captureSourceKey(capture.sourceUrl);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function historyEntries(): HistoryEntry[] {
@@ -1981,13 +2040,13 @@ function renderPageList(capture: CaptureResult | null) {
     const title = sectorName || root?.name || (groupId ? `分组 ${groupId.slice(0, 8)}` : "未分组");
     const expanded = expandedPageGroups.has(groupId);
     const collapsed = !expanded;
-    const downloadedCount = group.filter((design) => isDesignDownloaded(design)).length;
+    const members = query ? allDesigns.filter((item) => (item.groupId || "") === groupId) : group;
+    const downloadedCount = members.filter((design) => capture && pageDownloadComplete(savedPage(capture, design))).length;
     const totalCount = sectors.find((sector) => sector.id === groupId)?.count ?? group.length;
     const rows = collapsed ? "" : renderPageRows(capture, group, pageIndex);
     if (!collapsed) pageIndex += group.length;
-    const pendingDesigns = group.filter((design) => !isDesignDownloaded(design));
-    const downloading = activeGroupDownloads.has(groupId);
-    const downloadAction = pendingDesigns.length > 0
+    const downloading = activeGroupDownloads.has(designDownloadKey(stateKey, groupId));
+    const downloadAction = downloadedCount < members.length
       ? `<button class="page-list-group-download${downloading ? " is-loading" : ""}" type="button" data-download-group-id="${escapeHtml(groupId)}" aria-label="${downloading ? "正在下载分组" : "下载分组内所有页面"}" title="${downloading ? "正在下载分组" : "下载分组内所有页面"}" ${downloading ? "disabled" : ""}>${iconMarkup(downloading ? LoaderCircle : Download, "page-list-group-download-icon")}</button>`
       : "";
     return `<div class="page-list-group-label${collapsed ? " is-collapsed" : ""}" data-toggle-page-group="${escapeHtml(groupId)}" role="button" tabindex="0" aria-expanded="${String(!collapsed)}">
@@ -2000,7 +2059,7 @@ function renderPageList(capture: CaptureResult | null) {
 function renderPageRows(capture: CaptureResult | null, designs: CapturedDesign[], startIndex: number): string {
   return designs.map((design, offset) => {
     const index = startIndex + offset;
-    const downloading = activeGroupDownloads.has(design.groupId || "") && !isDesignDownloaded(design);
+    const downloading = capture && activeGroupDownloads.has(designDownloadKey(capture.captureId, design.groupId || "")) && !pageDownloadComplete(savedPage(capture, design));
     const individuallyDownloading = capture
       ? activeDesignDownloads.has(designDownloadKey(capture.captureId, design.id))
       : false;
@@ -2123,9 +2182,13 @@ function scrollHistoryEntryIntoView(key: string) {
 
 function renderResultMeta(capture: CaptureResult) {
   const totalSlices = sliceTotal(capture);
+  const slices = captureSlices(capture);
+  const skipped = skippedSliceCount(slices);
+  const failed = slices.filter((slice) => slice.error).length;
+  const downloaded = slices.filter((slice) => slice.localPath).length;
   const sliceStatus = totalSlices
     ? slicesComplete(capture)
-      ? `${capture.sliceDownloadedCount} / ${totalSlices} 个切图`
+      ? `${downloaded} / ${totalSlices - skipped} 个切图${skipped ? `，已跳过 ${skipped} 个空白或 1×1 切图` : ""}`
       : `${totalSlices} 个切图后台处理中`
     : "未识别到切图";
   resultMeta.innerHTML = `
@@ -2133,13 +2196,11 @@ function renderResultMeta(capture: CaptureResult) {
     <span>${captureLayers(capture).length} 个图层</span>
     <span>${sliceStatus}</span>
     ${capture.failedCount ? `<span class="error-text">${capture.failedCount} 个画板失败</span>` : ""}
-    ${capture.sliceFailedCount ? `<span class="error-text">${capture.sliceFailedCount} 个切图失败</span>` : ""}
+    ${failed ? `<span class="error-text">${failed} 个切图失败</span>` : ""}
   `;
 }
 
-function renderEmptyCapture(state?: { title: string; detail: string }) {
-  if (!state) setSelectedHistoryKey(null);
-  selectedCapture = null;
+function resetCanvas() {
   selectedDesignId = null;
   selectedDesignName = null;
   selectedDesignCaptureId = null;
@@ -2151,8 +2212,26 @@ function renderEmptyCapture(state?: { title: string; detail: string }) {
   resultMeta.innerHTML = "";
   designInspector.classList.remove("details-open");
   inspectorDetails.classList.add("hidden");
-  designInspector.classList.add("hidden");
-  emptyState.classList.remove("hidden");
+  showingAllSlices = false;
+  panState = null;
+  canvasTitle.textContent = "";
+  showZoomPresets(false);
+  canvasActions.classList.add("hidden");
+  canvasBackButton.classList.add("hidden");
+  designOverview.classList.add("hidden");
+  designOverview.replaceChildren();
+  artboardWrap.classList.add("hidden");
+  artboardWrap.style.removeProperty("width");
+  artboardWrap.style.removeProperty("aspect-ratio");
+  artboardScroll.style.removeProperty("--canvas-artboard-width");
+  artboardScroll.style.removeProperty("--canvas-artboard-height");
+  artboardImage.classList.remove("is-panning", "has-layer");
+  artboardImage.alt = "";
+  layerHighlight.classList.add("hidden");
+  layerMeasurements.replaceChildren();
+  layerDetails.replaceChildren();
+  canvasZoom = 100;
+  zoomInput.value = "100";
   artboardImage.removeAttribute("src");
   sliceOutlines.innerHTML = "";
   commentMarkers.innerHTML = "";
@@ -2162,14 +2241,79 @@ function renderEmptyCapture(state?: { title: string; detail: string }) {
   canvasPanX = 0;
   canvasPanY = 0;
   canvasPositionInitialized = false;
-  removeStoredValue(CANVAS_VIEWPORT_STORAGE_KEY);
+  activeViewportKey = null;
   applyCanvasPan();
   updatePlatformPicker(null);
   showMcpLinkButton(null);
+}
+
+function renderEmptyCapture(state?: { title: string; detail: string }) {
+  if (!state) setSelectedHistoryKey(null);
+  selectedCapture = null;
+  overviewGroupId = null;
+  resetCanvas();
+  designInspector.classList.add("hidden");
+  emptyState.classList.remove("hidden");
   renderPageList(null);
   emptyState.querySelector("strong")!.textContent = state?.title || "暂无抓取结果";
   emptyState.querySelector(":scope > span")!.textContent = state?.detail || "抓取完成的画板会显示在这里";
   renderHistory();
+}
+
+function reconcileGroupDownloadStatus() {
+  const task = statusDownload;
+  if (!task || activeGroupDownloads.has(task.key)) return;
+
+  // Use the same completion criteria as the sidebar, even after navigation.
+  const capture = history.find((item) => item.captureId === task.captureId);
+  const group = capture?.designs.filter((design) => (design.groupId || "") === task.groupId);
+  if (!capture || !group?.length) {
+    setStatus("分组下载已停止");
+    return;
+  }
+  const remaining = group.filter((design) => !pageDownloadComplete(savedPage(capture, design))).length;
+  if (remaining) {
+    setStatus(`${remaining} 页未完成，可重试。${task.firstError}`, "error");
+    return;
+  }
+  setStatus(task.skipped ? `分组下载完成，跳过 ${task.skipped} 个全透明或 1×1 像素切图` : "分组页面和切图下载完成", "success");
+}
+
+async function downloadGroup(capture: CaptureResult, groupId: string) {
+  const key = designDownloadKey(capture.captureId, groupId);
+  if (activeGroupDownloads.has(key)) return;
+  const group = capture.designs.filter((design) => (design.groupId || "") === groupId);
+  const pending = group.filter((design) => !pageDownloadComplete(savedPage(capture, design)));
+  const visible = () => selectedCapture?.captureId === capture.captureId && overviewGroupId === groupId;
+  const exists = () => history.some((item) => item.captureId === capture.captureId);
+  const task: GroupDownloadStatus = { key, captureId: capture.captureId, groupId, firstError: "", skipped: 0 };
+  activeGroupDownloads.add(key);
+  try {
+    renderPageList(capture);
+    for (const [index, design] of pending.entries()) {
+      if (!exists()) return;
+      if (index === 0 || statusDownload === task) {
+        setStatus(`正在下载页面和切图 ${index + 1}/${pending.length}`, "working", task);
+      }
+      try {
+        const url = designPageUrl(capture.sourceUrl, design.id);
+        if (!url) throw new Error("无法生成单页链接");
+        const page = await invoke<CaptureResult>("download_group_page", { url });
+        if (!exists()) return;
+        history = dedupeHistory([page, ...history]);
+        task.skipped += skippedSliceCount(page.slices);
+        if (!pageDownloadComplete(page)) throw new Error(page.designs[0]?.error || "切图未下载完整");
+      } catch (error) {
+        task.firstError ||= `${design.name}：${String(error)}`;
+      }
+      if (selectedCapture?.captureId === capture.captureId) renderPageList(selectedCapture);
+    }
+  } finally {
+    activeGroupDownloads.delete(key);
+    reconcileGroupDownloadStatus();
+    if (selectedCapture?.captureId === capture.captureId) renderPageList(selectedCapture);
+  }
+  if (visible() && selectedCapture) renderDesignOverview(selectedCapture);
 }
 
 pageList.addEventListener("click", (event) => {
@@ -2177,38 +2321,29 @@ pageList.addEventListener("click", (event) => {
   if (groupDownloadTarget && selectedCapture) {
     event.stopPropagation();
     const groupId = groupDownloadTarget.dataset.downloadGroupId || "";
-    overviewGroupId = groupId;
-    selectedDesignId = null;
-    selectedDesignName = null;
-    selectedPageMenuId = null;
-    renderPageList(selectedCapture);
-    if (activeGroupDownloads.has(groupId)) return;
-    const group = selectedCapture.designs.filter((design) => design.error == null && (design.groupId || "") === groupId);
-    const designIds = group.filter((design) => !isDesignDownloaded(design)).map((design) => design.id);
-    if (!designIds.length) return;
-    activeGroupDownloads.add(groupId);
-    renderPageList(selectedCapture);
-    void invoke("download_saved_designs", { request: { captureId: selectedCapture.captureId, designIds } })
-      .catch((error) => {
-        activeGroupDownloads.delete(groupId);
-        renderPageList(selectedCapture);
-        setStatus(String(error), "error");
-      });
+    if (!selectedDesignId) {
+      overviewGroupId = groupId;
+      pendingDesignSelection = null;
+      resetCanvas();
+    }
+    void downloadGroup(selectedCapture, groupId);
     return;
   }
   const groupTarget = (event.target as HTMLElement).closest<HTMLElement>("[data-toggle-page-group]");
-  if (groupTarget) {
+  if (groupTarget && selectedCapture) {
     const groupId = groupTarget.dataset.togglePageGroup || "";
-    selectedDesignId = null;
-    selectedDesignName = null;
-    selectedPageMenuId = null;
-    const isExpanded = expandedPageGroups.has(groupId);
-    overviewGroupId = isExpanded ? null : groupId;
+    const switchingPreview = !selectedDesignId && overviewGroupId !== groupId;
+    const expand = switchingPreview || !expandedPageGroups.has(groupId);
     expandedPageGroups.clear();
-    if (!isExpanded) expandedPageGroups.add(groupId);
+    if (expand) expandedPageGroups.add(groupId);
     persistExpandedPageGroups(selectedCapture);
     renderPageList(selectedCapture);
-    if (selectedCapture) renderDesignOverview(selectedCapture);
+
+    // Sidebar expansion must never close a design or reset its viewport.
+    if (switchingPreview) {
+      overviewGroupId = groupId;
+      renderDesignOverview(selectedCapture);
+    }
     return;
   }
   const downloadTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-download-design-id]");
@@ -2241,9 +2376,7 @@ pageList.addEventListener("click", (event) => {
 
 pageListToggle.addEventListener("click", () => {
   pageGroupCollapsed = !pageGroupCollapsed;
-  overviewGroupId = null;
   renderPageList(selectedCapture);
-  if (selectedCapture) renderDesignOverview(selectedCapture);
 });
 
 function renderCaptureAttempt(attempt: CaptureAttempt) {
@@ -2865,7 +2998,7 @@ function renderLayerSelection() {
           src: localImageSource(slice.localPath),
           width: slice.width,
           height: slice.height,
-          error: slice.error,
+          error: slice.skipped ? "已跳过全透明或 1×1 像素切图，无法导出" : slice.error,
         }
       : null,
     onPlatformChange: changeTargetPlatform,
@@ -2882,59 +3015,20 @@ function renderCapture(capture: CaptureResult) {
   overviewGroupId = null;
   setSelectedHistoryKey(captureSourceKey(capture.sourceUrl));
   selectedCapture = capture;
-  const folderPages = displayedHistoryDesigns(capture);
-  const initialDesign = folderPages[0] || currentDesign(capture);
-  selectedDesignId = initialDesign?.id || null;
-  selectedDesignName = initialDesign?.name || null;
-  selectedDesignCaptureId = initialDesign ? captureForDesignData(capture, initialDesign).captureId : null;
-  selectedPageMenuId = selectedDesignId ? pageMenuId(capture, selectedDesignId) : null;
-  selectedLayerId = null;
-  selectedCommentId = null;
-  hoveredLayerId = null;
-  hitStack = null;
-  renderLayerMeasurements();
-  renderDesignOverview(capture);
-  showSliceExportPanel(null);
-  designInspector.classList.remove("details-open");
-  inspectorDetails.classList.add("hidden");
-  commentPopover.classList.add("hidden");
-  commentPopover.replaceChildren();
-  renderHistory();
-  renderResultMeta(capture);
+  resetCanvas();
   emptyState.classList.add("hidden");
   designInspector.classList.remove("hidden");
   scheduleInspectorFit();
-  updatePlatformPicker(capture);
+  renderHistory();
 
-  const designIndex = capture.designs.findIndex((item) => item.error == null && item.localPath != null);
-  const design = currentDesign(capture) || (designIndex >= 0 ? capture.designs[designIndex] : null);
-  const source = design ? localImageSource(design.localPath) : null;
-  if (!design || !source) {
-    showMcpLinkButton(null);
-    canvasTitle.textContent = capture.projectName;
-    artboardImage.removeAttribute("src");
-    artboardImage.alt = "";
-    renderSliceOutlines(null);
-    renderCommentMarkers(null);
-    layerDetails.innerHTML = "";
-    return;
+  // A project response describes the sidebar. Only an actual single-page
+  // capture should open a design without a user selection.
+  if (isSinglePageSource(capture.sourceUrl) && capture.designs.length === 1) {
+    const design = capture.designs[0];
+    if (design.localPath && !design.error) {
+      selectDesignPage(design.id, design.name, true);
+    }
   }
-
-  const coordinate = androidFrame(design);
-  showMcpLinkButton(designMcpTarget(capture, design));
-  canvasTitle.textContent = design.name;
-  artboardImage.alt = design.name;
-  if (coordinate) {
-    applyCanvasZoom();
-    if (!canvasPositionInitialized) centerCanvas();
-    else applyCanvasPan();
-  } else {
-    applyCanvasPan();
-  }
-  artboardImage.src = source;
-  renderSliceOutlines(capture);
-  renderCommentMarkers(capture);
-  renderLayerSelection();
 }
 
 function renderDesignOverview(capture: CaptureResult, force = false) {
@@ -2945,21 +3039,18 @@ function renderDesignOverview(capture: CaptureResult, force = false) {
     && overviewGroupId !== null
     && selectedGroupDesigns.length > 0
     && (force || selectedGroupDesigns.every((design) => isDesignDownloaded(design)));
-  if (overview) {
-    selectedDesignId = null;
-    selectedDesignName = null;
-    selectedPageMenuId = null;
-    renderPageList(capture);
-  }
-  designOverview.classList.toggle("hidden", !overview);
-  artboardWrap.classList.toggle("hidden", overview);
-  canvasBackButton.classList.toggle("hidden", overview || capture.designs.length <= 1);
   if (!overview) {
-    designOverview.replaceChildren();
+    if (!selectedDesignId) resetCanvas();
     return;
   }
+  const scrollTop = designOverview.scrollTop;
+  resetCanvas();
+  renderPageList(capture);
+  designOverview.classList.remove("hidden");
+  canvasActions.classList.remove("hidden");
+  canvasTitle.textContent = capture.projectName;
   const key = JSON.stringify([capture.captureId, overviewGroupId]);
-  const previousTop = designOverview.dataset.group === key ? designOverview.scrollTop : 0;
+  const previousTop = designOverview.dataset.group === key ? scrollTop : 0;
   designOverview.dataset.group = key;
   const designs = displayedHistoryDesigns(capture).filter((design) => (design.groupId || "") === overviewGroupId);
   designOverview.innerHTML = designs.map((design) => `
@@ -3055,14 +3146,12 @@ function updateCapturedSlices(capture: CaptureResult) {
       selectedDesignName = currentDesign(mergedCapture)?.name || null;
       selectedDesignCaptureId = currentDesign(mergedCapture)?.id ? mergedCapture.captureId : null;
     }
-    renderResultMeta(mergedCapture);
-    updatePlatformPicker(mergedCapture);
-    renderSliceOutlines(mergedCapture);
-    renderCommentMarkers(mergedCapture);
-    renderLayerSelection();
-    for (const groupId of activeGroupDownloads) {
-      const group = capture.designs.filter((design) => (design.groupId || "") === groupId);
-      if (group.length && group.every((design) => isDesignDownloaded(design))) activeGroupDownloads.delete(groupId);
+    if (activeViewportKey) {
+      renderResultMeta(mergedCapture);
+      updatePlatformPicker(mergedCapture);
+      renderSliceOutlines(mergedCapture);
+      renderCommentMarkers(mergedCapture);
+      renderLayerSelection();
     }
     renderPageList(mergedCapture);
     if (overviewGroupId !== null) renderDesignOverview(mergedCapture);
@@ -3090,6 +3179,7 @@ function updateCapturedSlices(capture: CaptureResult) {
 }
 
 function mergeCaptureData(previous: CaptureResult, incoming: CaptureResult): CaptureResult {
+  if (previous.captureId !== incoming.captureId) return incoming;
   const previousById = new Map(previous.designs.map((design) => [design.id, design]));
   const designs = incoming.designs.map((design) => {
     const old = previousById.get(design.id);
@@ -3396,10 +3486,38 @@ function requestCurrentPageRecapture() {
   requestDesignDeletion(selectedCapture.projectId, design.id, design.name);
 }
 
+function clearPageState() {
+  pendingDesignSelection = null;
+  activeCurrentPageRefreshKey = null;
+  replacementCaptureIds.clear();
+  activeGroupDownloads.clear();
+  activeDesignDownloads.clear();
+  expandedPageGroups.clear();
+  pageGroupStateKey = null;
+  pageGroupCollapsed = false;
+  pageFilterQuery = "";
+  overviewZoom = 100;
+  delete designOverview.dataset.group;
+  captureAttempts = [];
+  removeStoredValue(CAPTURE_ATTEMPTS_STORAGE_KEY);
+  removeStoredValue(HISTORY_SCROLL_TOP_STORAGE_KEY);
+  removeStoredValue(CANVAS_VIEWPORT_STORAGE_KEY);
+  initialCanvasViewport = loadCanvasViewport(CANVAS_VIEWPORT_STORAGE_KEY);
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (key.startsWith("designbridge.canvas.viewport.v3:") || key.startsWith("designbridge.page-groups.v1:")) {
+        removeStoredValue(key);
+      }
+    }
+  } catch {
+    // The WebView may disable local storage.
+  }
+}
+
 function requestClearCache() {
   pendingClearCache = true;
   deleteConfirmTitle.textContent = "清除所有页面";
-  deleteConfirmMessage.textContent = "确定清除所有页面及其全部本地资源吗？这会删除所有页面原图、切图、导出文件、图层数据和抓取记录。";
+  deleteConfirmMessage.textContent = "确定清除所有页面及其全部本地资源吗？这会删除所有页面原图、切图、导出文件、图层数据和抓取记录，并重置画布位置、缩放和分组展开状态。";
   deleteConfirmError.textContent = "";
   deleteConfirmError.classList.add("hidden");
   deleteConfirmButton.textContent = "确认清除";
@@ -3421,12 +3539,19 @@ async function confirmCaptureDeletion() {
   deleteCancelButton.disabled = true;
   deleteConfirmButton.textContent = "删除中…";
   try {
-    const deletedSelected = clearCache || (designDeletion
-      ? Boolean(currentDesign(selectedCapture)?.id && designDeletion.designIds.includes(currentDesign(selectedCapture)!.id))
-      : selectedCapture?.captureId === capture!.captureId);
     if (clearCache) {
       await invoke("clear_all_saved_pages");
-    } else if (designDeletion) {
+      history = [];
+      clearPageState();
+      closeDeleteDialog();
+      renderEmptyCapture();
+      setStatus("所有页面已清除", "success");
+      return;
+    }
+    const deletedSelected = designDeletion
+      ? Boolean(currentDesign(selectedCapture)?.id && designDeletion.designIds.includes(currentDesign(selectedCapture)!.id))
+      : selectedCapture?.captureId === capture!.captureId;
+    if (designDeletion) {
       await invoke("delete_saved_designs", { request: designDeletion });
     } else {
       await invoke("delete_saved_capture", { captureId: capture!.captureId });
@@ -3460,7 +3585,7 @@ async function confirmCaptureDeletion() {
     } else {
       renderHistory();
     }
-    setStatus(clearCache ? "所有页面已清除" : designDeletion ? "页面资源已删除" : "记录已删除", "success");
+    setStatus(designDeletion ? "页面资源已删除" : "记录已删除", "success");
   } catch (error) {
     deleteConfirmButton.disabled = false;
     deleteConfirmButton.textContent = "重新删除";
@@ -3814,8 +3939,40 @@ deleteConfirmDialog.addEventListener("cancel", (event) => {
   if (!deleteConfirmButton.disabled) closeDeleteDialog();
 });
 
-zoomOutButton.addEventListener("click", () => setCanvasZoom(steppedZoom(-1)));
-zoomInButton.addEventListener("click", () => setCanvasZoom(steppedZoom(1)));
+const zoomPicker = document.querySelector<HTMLElement>(".zoom-picker")!;
+const zoomPresets = document.querySelector<HTMLElement>("#zoom-presets")!;
+const zoomPresetButtons = [400, 200, 150, 100, 50, 25].map((percent) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.value = String(percent);
+  button.textContent = `${percent}%`;
+  button.addEventListener("click", () => {
+    setCanvasZoom(percent);
+    showZoomPresets(false);
+  });
+  zoomPresets.append(button);
+  return button;
+});
+
+function showZoomPresets(open: boolean) {
+  zoomPresets.classList.toggle("hidden", !open);
+  zoomInput.setAttribute("aria-expanded", String(open));
+}
+
+zoomPicker.addEventListener("mouseenter", () => showZoomPresets(true));
+zoomPicker.addEventListener("mouseleave", () => showZoomPresets(false));
+zoomInput.addEventListener("focus", () => showZoomPresets(true));
+zoomPicker.addEventListener("focusout", (event) => {
+  if (!zoomPicker.matches(":hover") && !zoomPicker.contains(event.relatedTarget as Node | null)) {
+    showZoomPresets(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !zoomPresets.classList.contains("hidden")) showZoomPresets(false);
+});
+
+zoomOutButton.addEventListener("click", () => setCanvasZoom(activeZoom() - CANVAS_ZOOM_STEP));
+zoomInButton.addEventListener("click", () => setCanvasZoom(activeZoom() + CANVAS_ZOOM_STEP));
 zoomInput.addEventListener("change", () => setCanvasZoom(Number(zoomInput.value)));
 zoomInput.addEventListener("blur", () => {
   zoomInput.value = numberValue(activeZoom());
@@ -3825,6 +3982,7 @@ artboardScroll.addEventListener(
   "wheel",
   (event) => {
     const overview = !designOverview.classList.contains("hidden");
+    if (!overview && !activeViewportKey) return;
     const zoom = event.ctrlKey || (overview && event.metaKey);
     if (overview && !zoom) return;
     event.preventDefault();
@@ -3884,7 +4042,7 @@ commentMarkers.addEventListener("click", (event) => {
 artboardImage.addEventListener("load", () => {
   if (!selectedCapture) return;
   const design = currentDesign(selectedCapture);
-  if (!design) return;
+  if (!design || activeViewportKey !== pageViewportKey(selectedCapture, design)) return;
   if (design.width == null || design.height == null) {
     design.width = artboardImage.naturalWidth;
     design.height = artboardImage.naturalHeight;
@@ -3897,6 +4055,7 @@ artboardImage.addEventListener("load", () => {
       unit: "dp",
     };
     applyCanvasZoom();
+    if (!canvasPositionInitialized) centerCanvas();
     updatePlatformPicker(selectedCapture);
   }
   renderSliceOutlines(selectedCapture);
@@ -4099,9 +4258,10 @@ async function initialize() {
   });
 
   await listen<CaptureResult>("capture-updated", ({ payload }) => {
+    if (!history.length && !activeCaptureKey) return;
     const mergedParent = updateSinglePageSlices(payload);
     if (mergedParent) {
-      if (selectedCapture?.captureId === mergedParent.captureId) {
+      if (activeViewportKey && selectedCapture?.captureId === mergedParent.captureId) {
         selectedCapture = mergedParent;
         renderResultMeta(mergedParent);
         renderSliceOutlines(mergedParent);
@@ -4137,6 +4297,8 @@ async function initialize() {
 
   await refreshCodexMcpStatus();
 
+  window.setInterval(reconcileGroupDownloadStatus, 3000);
+  window.addEventListener("focus", reconcileGroupDownloadStatus);
   window.setInterval(() => {
     if (captureMethod !== "browser") return;
     void refreshBrowserExtensionStatus().catch((error) => {

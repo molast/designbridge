@@ -661,3 +661,51 @@
         assert_eq!(slices[0].name, "icon/inside/tab-overview-gary");
         assert_eq!(slices[0].url, "https://lanhu-oss-2537-2.lanhuapp.com/FigmaSlicePNG044970105cf846b14bc6ed13f63137b7.png");
     }
+
+    #[test]
+    fn group_pages_do_not_displace_project_on_restart() {
+        let designs: Vec<_> = (0..35).map(|n| serde_json::json!({
+            "id": n.to_string(), "name": "page", "remoteUrl": "", "hasComment": false
+        })).collect();
+        let project: CaptureResult = serde_json::from_value(serde_json::json!({
+            "captureId": "project", "capturedAt": 1, "projectId": "p", "teamId": "t",
+            "sourceUrl": "https://lanhuapp.com/web/#/stage?pid=p", "resolvedUrl": "",
+            "projectName": "P", "outputDir": "", "downloadedCount": 0, "failedCount": 0,
+            "designs": designs
+        })).unwrap();
+        let mut captures = vec![project.clone()];
+        for design in &project.designs {
+            let mut page = project.clone();
+            page.source_url.push_str(&format!("&image_id={}&designbridge_single_page=1", design.id));
+            page.capture_id = design.id.clone();
+            page.designs = vec![design.clone()];
+            page.captured_at = 2;
+            captures.push(page);
+        }
+        let mut retry = captures[1].clone();
+        retry.capture_id = "retry".into();
+        retry.captured_at = 3;
+        captures.push(retry);
+        retain_recent_captures(&mut captures);
+        assert_eq!(captures.len(), 36);
+        assert_eq!(captures[0].capture_id, "retry");
+        assert_eq!(captures.last().unwrap().capture_id, "project");
+        assert!(!captures.iter().any(|item| item.capture_id == "0"));
+    }
+
+    #[test]
+    fn legacy_empty_slices_are_skipped_but_network_errors_remain_retryable() {
+        let mut slices: Vec<CapturedSlice> = [
+            "切图为空像素或 1 × 1 px，无法生成预览",
+            "切图下载失败：HTTP 503",
+        ].iter().map(|error| serde_json::from_value(serde_json::json!({
+            "id": "icon", "name": "icon", "remoteUrl": "", "outputFormat": "webp",
+            "outputScale": 3.0, "outputDir": "", "error": error
+        })).unwrap()).collect();
+        let mut failures = 2;
+        normalize_skipped_slices(&mut slices, &mut failures);
+        normalize_skipped_slices(&mut slices, &mut failures);
+        assert_eq!(failures, 1);
+        assert!(slices[0].skipped && slices[0].error.is_none());
+        assert!(!slices[1].skipped && slices[1].error.is_some());
+    }

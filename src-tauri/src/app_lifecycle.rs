@@ -12,10 +12,16 @@ pub fn configure(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, Some("CmdOrCtrl+Q"))?;
     let tray_menu = Menu::with_items(app, &[&show_item, &website_item, &separator, &quit_item])?;
     let app_handle = app.clone();
-    let mut tray = TrayIconBuilder::new().menu(&tray_menu).tooltip("DesignBridge");
-    if let Some(icon) = app.default_window_icon().cloned() {
-        tray = tray.icon(icon);
-    }
+    let tray = TrayIconBuilder::new().menu(&tray_menu).tooltip("DesignBridge");
+    #[cfg(target_os = "macos")]
+    let tray = tray
+        .icon(tauri::include_image!("icons/tray.png"))
+        .icon_as_template(true);
+    #[cfg(not(target_os = "macos"))]
+    let tray = match app.default_window_icon() {
+        Some(icon) => tray.icon(icon.clone()),
+        None => tray,
+    };
     tray
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
