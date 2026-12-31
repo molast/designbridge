@@ -12,8 +12,8 @@ permissions:
 jobs:
   build-macos-arm64:
     name: Build macOS arm64
-    # Build the Apple Silicon target from the supported Intel macOS runner.
-    runs-on: macos-14-large
+    # Build the Apple Silicon target from the standard Intel macOS runner.
+    runs-on: macos-13
 
     steps:
       - name: Checkout
