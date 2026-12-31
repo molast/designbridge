@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ChevronDown, Download, Folder, Image as ImageIcon, List, ListTree, LoaderCircle, RefreshCw, RotateCcw, Star, type LucideIcon } from "lucide-react";
+import { ChevronDown, Download, Folder, Image as ImageIcon, List, ListTree, LoaderCircle, Maximize2, Minimize2, RefreshCw, RotateCcw, Star, type LucideIcon } from "lucide-react";
 import { mountPhotoPreview, showPhotoPreview, type PreviewItem } from "./photo-preview";
 import {
   mountPlatformPicker,
@@ -156,6 +156,7 @@ type LayerGradientStop = {
 };
 
 type LayerBorder = {
+  lineAlignment?: string | null;
   width: number;
   style: string;
   color: string | null;
@@ -292,6 +293,7 @@ const clearStatusLogButton = document.querySelector<HTMLButtonElement>("#clear-s
 const statusLogs: { time: number; label: string; tone: string }[] = [];
 const installBrowserExtensionButton = document.querySelector<HTMLButtonElement>("#install-browser-extension-button")!;
 const installPluginButton = document.querySelector<HTMLButtonElement>("#install-plugin-button")!;
+const configureSkillButton = document.querySelector<HTMLButtonElement>("#configure-skill-button")!;
 const clearCacheButton = document.querySelector<HTMLButtonElement>("#clear-cache-button")!;
 const historyCount = document.querySelector<HTMLElement>("#history-count")!;
 const historyList = document.querySelector<HTMLElement>("#history-list")!;
@@ -346,6 +348,44 @@ const openBrowserExtensionManagerButton = document.querySelector<HTMLButtonEleme
 const openBrowserExtensionFolderButton = document.querySelector<HTMLButtonElement>("#open-browser-extension-folder-button")!;
 const browserExtensionDoneButton = document.querySelector<HTMLButtonElement>("#browser-extension-done-button")!;
 const browserExtensionError = document.querySelector<HTMLElement>("#browser-extension-error")!;
+const skillDialog = document.querySelector<HTMLDialogElement>("#skill-dialog")!;
+const permissionDialog = document.querySelector<HTMLDialogElement>("#permission-dialog")!;
+const permissionDialogClose = document.querySelector<HTMLButtonElement>("#permission-dialog-close")!;
+const permissionDialogConfirm = document.querySelector<HTMLButtonElement>("#permission-dialog-confirm")!;
+permissionDialogClose.addEventListener("click", () => permissionDialog.close());
+permissionDialogConfirm.addEventListener("click", () => permissionDialog.close());
+
+function showPermissionDialog(message: string) {
+  const lower = message.toLowerCase();
+  if (!lower.includes("permission") && !message.includes("无权访问该项目") && !message.includes("无协作席位")) return;
+  if (!permissionDialog.open) permissionDialog.show();
+}
+const skillDialogClose = document.querySelector<HTMLButtonElement>("#skill-dialog-close")!;
+const skillDialogPath = document.querySelector<HTMLElement>("#skill-dialog-path")!;
+const skillDialogError = document.querySelector<HTMLElement>("#skill-dialog-error")!;
+const openSkillFolderButton = document.querySelector<HTMLButtonElement>("#open-skill-folder-button")!;
+const addSkillButton = document.querySelector<HTMLButtonElement>("#add-skill-button")!;
+const addCustomSkillButton = document.querySelector<HTMLButtonElement>("#add-custom-skill-button")!;
+const skillList = document.querySelector<HTMLElement>("#skill-list")!;
+const skillProjectCurrent = document.querySelector<HTMLElement>("#skill-project-current")!;
+const skillDeleteDialog = document.querySelector<HTMLDialogElement>("#skill-delete-dialog")!;
+const skillDeleteMessage = document.querySelector<HTMLElement>("#skill-delete-message")!;
+const skillDeleteCancel = document.querySelector<HTMLButtonElement>("#skill-delete-cancel")!;
+const skillDeleteConfirm = document.querySelector<HTMLButtonElement>("#skill-delete-confirm")!;
+const customSkillNameInput = document.querySelector<HTMLInputElement>("#custom-skill-name")!;
+const customSkillDialog = document.querySelector<HTMLDialogElement>("#custom-skill-dialog")!;
+const customSkillError = document.querySelector<HTMLElement>("#custom-skill-error")!;
+const customSkillCancelButton = document.querySelector<HTMLButtonElement>("#custom-skill-cancel-button")!;
+const skillEditorDialog = document.querySelector<HTMLDialogElement>("#skill-editor-dialog")!;
+const skillEditorInput = document.querySelector<HTMLTextAreaElement>("#skill-editor-input")!;
+const skillEditorError = document.querySelector<HTMLElement>("#skill-editor-error")!;
+const skillEditorClose = document.querySelector<HTMLButtonElement>("#skill-editor-close")!;
+const skillEditorCancel = document.querySelector<HTMLButtonElement>("#skill-editor-cancel")!;
+const skillEditorSave = document.querySelector<HTMLButtonElement>("#skill-editor-save")!;
+const skillEditorLocal = document.querySelector<HTMLButtonElement>("#skill-editor-local")!;
+const skillEditorFullscreen = document.querySelector<HTMLButtonElement>("#skill-editor-fullscreen")!;
+skillEditorFullscreen.innerHTML = iconMarkup(Maximize2, "skill-editor-fullscreen-icon");
+let editingSkillPath: string | null = null;
 const previewRoot = document.querySelector<HTMLElement>("#preview-root")!;
 const buildInfo = document.querySelector<HTMLElement>("#build-info")!;
 
@@ -383,7 +423,7 @@ const activeGroupDownloads = new Set<string>();
 const activeDesignDownloads = new Set<string>();
 let pageGroupStateKey: string | null = null;
 let selectedPlatform: TargetPlatform = "android";
-let hitStack: { captureId: string; x: number; y: number; layerIds: string[]; index: number } | null = null;
+let hitStack: { captureId: string; x: number; y: number } | null = null;
 let panState: {
   pointerId: number;
   startX: number;
@@ -404,6 +444,7 @@ let pendingDeleteCaptureId: string | null = null;
 let pendingDeleteDesigns: { projectId: string; designIds: string[]; title: string; deleteCapture?: boolean } | null = null;
 let pendingPageRecapture: { collectionUrl: string; designId: string; designName: string } | null = null;
 let pendingClearCache = false;
+let pendingClearAllLocalData = false;
 let inspectorFitFrame = 0;
 let sidebarResizeState: { pointerId: number; startX: number; width: number } | null = null;
 let installedBrowserExtensionPath: string | null = null;
@@ -574,10 +615,14 @@ function renderLinkHistory() {
       <button class="link-history-clear" type="button" data-clear-link-history>清除记录</button>
     </div>
     ${linkHistoryEntries.map((entry) => `
-      <button class="link-history-item" type="button" role="option" data-link-history-url="${escapeHtml(entry.url)}">
-        <strong>${escapeHtml(entry.title)}</strong>
-        <span>${escapeHtml(entry.url)}</span>
-      </button>
+      <div class="link-history-item">
+        <button class="link-history-select" type="button" role="option" data-link-history-url="${escapeHtml(entry.url)}">
+          <strong>${escapeHtml(entry.title)}</strong>
+          <span>${escapeHtml(entry.url)}</span>
+        </button>
+        <button class="link-history-delete" type="button" data-delete-link-history-url="${escapeHtml(entry.url)}"
+          aria-label="删除 ${escapeHtml(entry.title)}" title="删除记录">×</button>
+      </div>
     `).join("")}
   `;
 }
@@ -592,6 +637,16 @@ linkHistory.addEventListener("click", (event) => {
     linkHistoryEntries = [];
     persistLinkHistory();
     renderLinkHistory();
+    return;
+  }
+  const deleteTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-delete-link-history-url]");
+  if (deleteTarget) {
+    const url = deleteTarget.dataset.deleteLinkHistoryUrl;
+    if (url) {
+      linkHistoryEntries = linkHistoryEntries.filter((entry) => entry.url !== url);
+      persistLinkHistory();
+      renderLinkHistory();
+    }
     return;
   }
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-link-history-url]");
@@ -1255,19 +1310,6 @@ function colorLabel(value: string | null): string {
   return `#${hex}`;
 }
 
-function layerTypeLabel(type: string): string {
-  const labels: Record<string, string> = {
-    artboard: "Frame",
-    bitmapLayer: "位图",
-    groupLayer: "分组",
-    shapeLayer: "形状",
-    symbolInstence: "组件实例",
-    symbolInstance: "组件实例",
-    textLayer: "文本",
-  };
-  return labels[type] || type;
-}
-
 function previewItems(capture: CaptureResult): PreviewItem[] {
   return captureSlices(capture).flatMap((slice, index) => {
       const src = localImageSource(slice.localPath);
@@ -1399,6 +1441,127 @@ async function installCodexPlugin() {
     }
   }
 }
+
+let codexSkillPath: string | null = null;
+
+async function openCodexSkill(target: "file" | "folder") {
+  if (!codexSkillPath) return;
+  try {
+    await invoke("open_codex_skill", { target });
+    skillDialog.close();
+  } catch (error) {
+    skillDialogError.textContent = `无法打开 Skill 文件：${String(error)}`;
+    skillDialogError.classList.remove("hidden");
+  }
+}
+
+async function showSkillDialog() {
+  skillDialogError.classList.add("hidden");
+  skillDialogPath.textContent = "正在查找 Skill 文件…";
+  skillDialog.showModal();
+  const projectPath = await invoke<string>("current_project_path");
+  skillProjectPath = projectPath;
+  skillProjectCurrent.textContent = `当前项目：${projectPath}`;
+  await loadProjectSkills();
+  try {
+    codexSkillPath = await invoke<string>("codex_skill_path");
+    skillDialogPath.textContent = codexSkillPath;
+  } catch (error) {
+    codexSkillPath = null;
+    skillDialogPath.textContent = "尚未安装 Codex 插件，请先点击“安装 Codex 插件”。";
+    skillDialogError.textContent = String(error);
+    skillDialogError.classList.remove("hidden");
+  }
+}
+
+type ProjectSkill = { name: string; path: string; enabled: boolean };
+let skillProjectPath = "";
+let pendingSkillDelete: string | null = null;
+async function loadProjectSkills() {
+  const projectPath = skillProjectPath;
+  if (!projectPath) { skillDialogError.textContent = "请先填写开发项目目录。"; skillDialogError.classList.remove("hidden"); return; }
+  try {
+    const skills = await invoke<ProjectSkill[]>("list_project_skills", { projectPath });
+    skillList.innerHTML = skills.length ? skills.map(skill => `<div class="skill-list-row" data-skill-name="${escapeHtml(skill.name)}"><span class="skill-list-name">${escapeHtml(skill.name)}</span><label class="skill-list-toggle"><input type="checkbox" ${skill.enabled ? "checked" : ""} data-skill-toggle> 启用</label><button type="button" class="secondary-button" data-skill-edit>编辑</button><button type="button" class="danger-button" data-skill-delete>删除</button></div>`).join("") : '<div class="skill-list-empty">还没有自定义 Skill</div>';
+    skillList.querySelectorAll<HTMLElement>(".skill-list-row").forEach(row => {
+      const name = row.dataset.skillName!;
+      row.querySelector<HTMLInputElement>("[data-skill-toggle]")?.addEventListener("change", async event => { await invoke("set_project_skill_enabled", { projectPath, skillName: name, enabled: (event.target as HTMLInputElement).checked }); });
+      row.querySelector("[data-skill-edit]")?.addEventListener("click", () => { const skill = skills.find(item => item.name === name); if (skill) void openSkillEditor(skill.path); });
+      row.querySelector("[data-skill-delete]")?.addEventListener("click", () => { pendingSkillDelete = name; skillDeleteMessage.textContent = `确定删除 Skill「${name}」吗？删除后无法恢复。`; skillDeleteDialog.showModal(); });
+    });
+  } catch (error) { skillDialogError.textContent = String(error); skillDialogError.classList.remove("hidden"); }
+}
+
+async function openSkillEditor(path: string) {
+  editingSkillPath = path;
+  skillEditorError.classList.add("hidden");
+  try {
+    skillEditorInput.value = await invoke<string>("read_skill_file", { path });
+    if (skillDialog.open) skillDialog.close();
+    skillEditorDialog.showModal();
+    skillEditorInput.focus();
+  } catch (error) { skillEditorError.textContent = String(error); skillEditorError.classList.remove("hidden"); }
+}
+
+skillEditorSave.addEventListener("click", async () => {
+  if (!editingSkillPath) return;
+  skillEditorSave.disabled = true;
+  try { await invoke("write_skill_file", { path: editingSkillPath, content: skillEditorInput.value }); skillEditorDialog.close(); }
+  catch (error) { skillEditorError.textContent = String(error); skillEditorError.classList.remove("hidden"); }
+  finally { skillEditorSave.disabled = false; }
+});
+skillEditorLocal.addEventListener("click", async () => { if (editingSkillPath) await invoke("open_local_path", { path: editingSkillPath }); });
+skillEditorClose.addEventListener("click", () => skillEditorDialog.close());
+skillEditorCancel.addEventListener("click", () => skillEditorDialog.close());
+skillEditorFullscreen.addEventListener("click", async () => {
+  skillEditorDialog.classList.toggle("is-maximized");
+  const maximized = skillEditorDialog.classList.contains("is-maximized");
+  skillEditorFullscreen.innerHTML = iconMarkup(maximized ? Minimize2 : Maximize2, "skill-editor-fullscreen-icon");
+  skillEditorFullscreen.setAttribute("aria-label", maximized ? "退出全屏编辑" : "全屏编辑");
+});
+
+async function addSkillToProject() {
+  const projectPath = skillProjectPath;
+  const skillName = customSkillNameInput.value.trim();
+  if (!projectPath) {
+    customSkillError.textContent = "当前项目目录不可用。";
+    customSkillError.classList.remove("hidden");
+    return;
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(skillName)) {
+    customSkillError.textContent = "请输入有效的 Skill 名称，只能使用字母、数字、短横线和下划线。";
+    customSkillError.classList.remove("hidden");
+    customSkillNameInput.focus();
+    return;
+  }
+  addSkillButton.disabled = true;
+  try {
+    const path = await invoke<string>("create_custom_skill", {
+      projectPath,
+      skillName,
+    });
+    codexSkillPath = path;
+    await invoke("open_local_path", { path });
+    await loadProjectSkills();
+    customSkillDialog.close();
+    skillDialog.close();
+    setStatus("自定义 Skill 已创建，正在用本地编辑器打开", "success");
+  } catch (error) {
+    customSkillError.textContent = String(error);
+    customSkillError.classList.remove("hidden");
+  } finally {
+    addSkillButton.disabled = false;
+  }
+}
+
+configureSkillButton.addEventListener("click", () => void showSkillDialog());
+openSkillFolderButton.addEventListener("click", () => void openCodexSkill("folder"));
+addSkillButton.addEventListener("click", () => void addSkillToProject());
+addCustomSkillButton.addEventListener("click", () => { customSkillError.classList.add("hidden"); customSkillNameInput.value = ""; customSkillDialog.showModal(); customSkillNameInput.focus(); });
+customSkillCancelButton.addEventListener("click", () => customSkillDialog.close());
+skillDeleteCancel.addEventListener("click", () => { pendingSkillDelete = null; skillDeleteDialog.close(); });
+skillDeleteConfirm.addEventListener("click", async () => { if (!pendingSkillDelete) return; const name = pendingSkillDelete; skillDeleteConfirm.disabled = true; try { await invoke("delete_project_skill", { projectPath: skillProjectPath, skillName: name }); skillDeleteDialog.close(); await loadProjectSkills(); } finally { pendingSkillDelete = null; skillDeleteConfirm.disabled = false; } });
+skillDialogClose.addEventListener("click", () => skillDialog.close());
 
 async function openInstalledBrowserExtension() {
   if (!installedBrowserExtensionPath) return;
@@ -1558,6 +1721,7 @@ function reportBrowserExtensionStatus() {
 function showError(message: string) {
   fieldError.textContent = message;
   fieldError.classList.remove("hidden");
+  showPermissionDialog(message);
 }
 
 function clearError() {
@@ -1782,17 +1946,24 @@ function hydrateDesignGroups(capture: CaptureResult) {
 }
 
 function lanhuSectors(capture: CaptureResult): Array<{ id: string; name: string; count: number }> {
+  const imageGroups = new Map<string, number>();
   return (capture.rawMetadata || []).flatMap((raw) => {
     if (!raw || typeof raw !== "object") return [];
     const data = (raw as { data?: unknown }).data;
     if (!data || typeof data !== "object") return [];
+    const images = (data as { images?: unknown }).images;
+    if (Array.isArray(images)) for (const image of images) {
+      if (!image || typeof image !== "object") continue;
+      const item = image as { id?: unknown; group?: unknown };
+      if (typeof item.id === "string") imageGroups.set(item.id, 1 + (Array.isArray(item.group) ? item.group.length : 0));
+    }
     const sectors = (data as { sectors?: unknown }).sectors;
     if (!Array.isArray(sectors)) return [];
     return sectors.flatMap((sector) => {
       if (!sector || typeof sector !== "object") return [];
       const item = sector as { id?: unknown; name?: unknown; images?: unknown };
       return typeof item.id === "string" && typeof item.name === "string"
-        ? [{ id: item.id, name: item.name, count: Array.isArray(item.images) ? item.images.length : 0 }]
+        ? [{ id: item.id, name: item.name, count: imageGroups.get(item.id) || (Array.isArray(item.images) ? item.images.length : 0) }]
         : [];
     });
   });
@@ -2015,10 +2186,10 @@ function renderPageList(capture: CaptureResult | null) {
   }
   const sectors = capture ? lanhuSectors(capture) : [];
   if (sectors.length) {
+    for (const sector of sectors) if (!groupedDesigns.has(sector.id)) groupedDesigns.set(sector.id, []);
     const ordered = new Map<string, CapturedDesign[]>();
     for (const sector of sectors) {
-      const group = groupedDesigns.get(sector.id);
-      if (group?.length) ordered.set(sector.id, group);
+      ordered.set(sector.id, groupedDesigns.get(sector.id) || []);
     }
     const ungrouped = groupedDesigns.get("");
     if (ungrouped?.length) ordered.set("", ungrouped);
@@ -2389,59 +2560,35 @@ function renderCaptureAttempt(attempt: CaptureAttempt) {
 
 function paintMarkup(paint: LayerPaint): string {
   const stops = paint.gradientStops || [];
-  const gradientValue = stops.length
-    ? stops.map((stop) => `${stop.color || "transparent"} ${Math.round(stop.position * 100)}%`).join(", ")
-    : "";
-  const copyValue = paint.color || gradientValue;
-  const swatch = stops.length
-    ? `linear-gradient(90deg, ${stops.map((stop) => `${safeCssColor(stop.color)} ${Math.round(stop.position * 100)}%`).join(", ")})`
-    : safeCssColor(paint.color);
-  const valueLabel = stops.length
-    ? stops.map((stop) => `${colorLabel(stop.color)} ${Math.round(stop.position * 100)}%`).join(" · ")
-    : paint.paintType.toLowerCase().includes("gradient") ? "渐变值未记录" : colorLabel(paint.color);
-  if (stops.length) {
-    const stopRows = stops.map((stop, index) => `
-      <div class="gradient-stop-row">
-        <span class="gradient-stop-marker ${index === 0 ? "is-first" : ""} ${index === stops.length - 1 ? "is-last" : ""}" style="--swatch-color:${safeCssColor(stop.color)}"></span>
-        ${index === 0 ? '<span class="gradient-chevron" aria-hidden="true"></span>' : ""}
-        <span class="gradient-stop-details">
-          <span class="gradient-stop-value"><strong>${escapeHtml(colorLabel(stop.color))}</strong><span>${escapeHtml(`${Math.round(Math.max(0, Math.min(1, stop.opacity * paint.opacity)) * 100)}%`)}</span></span>
-          <small>HEX</small>
-        </span>
-      </div>
-    `).join("");
-    return `
-      <div class="gradient-paint">
-        <div class="gradient-paint-heading"><strong>${escapeHtml(paint.token || paint.paintType)}</strong><span>${escapeHtml(paintOpacityLabel(paint))}</span></div>
-        <div class="gradient-stop-list">${stopRows}</div>
-      </div>
-    `;
-  }
-  return `
-    <button class="style-color-row style-color-copy-action" type="button" data-copy-color="${escapeHtml(copyValue)}" title="复制颜色值">
-      <span class="color-swatch" style="--swatch-color:${swatch}"></span>
-      <span class="style-color-copy">
-        <strong>${escapeHtml(paint.token || paint.paintType)}</strong>
-        <small class="${stops.length ? "style-gradient-value" : ""}">${escapeHtml(valueLabel)} · ${escapeHtml(paintOpacityLabel(paint))}</small>
+  if (!stops.length) return colorRow(paint);
+  const stopRows = stops.map((stop, index) => `
+    <div class="gradient-stop-row">
+      <button type="button" class="gradient-stop-toggle ${index === 0 ? "text-color-toggle is-first" : "is-placeholder"} ${index === stops.length - 1 ? "is-last" : ""}" ${index === 0 ? 'aria-label="颜色格式" aria-expanded="false"' : 'tabindex="-1" aria-hidden="true"'}>
+        <span class="gradient-stop-marker" style="--swatch-color:${safeCssColor(stop.color)}"></span>
+        <span class="border-paint-chevron" aria-hidden="true"></span>
+      </button>
+      ${index === 0 ? `<div class="color-format-menu hidden" role="group" aria-label="选择颜色格式">${Object.entries(colorFormats(stop.color || "transparent", stop.opacity * paint.opacity)?.formats || {}).map(([format, value]) => `<button type="button" data-color-format="${format}" value="${value}"><span>${format}</span><span>${value}</span></button>`).join("")}</div>` : ""}
+      <span class="gradient-stop-details">
+        <span class="gradient-stop-value"><button type="button" class="gradient-color-value" data-copy-color="${escapeHtml(colorLabel(stop.color))}">${escapeHtml(colorLabel(stop.color))}</button><span>${escapeHtml(`${Math.round(Math.max(0, Math.min(1, stop.opacity * paint.opacity)) * 100)}%`)}</span></span>
+        <small>HEX</small>
       </span>
-    </button>
+    </div>
+  `).join("");
+  return `
+    <div class="gradient-paint" role="group">
+      <div class="gradient-stop-list">${stopRows}</div>
+    </div>
   `;
 }
 
 function borderMarkup(border: LayerBorder): string {
-  const copyValue = border.color || "";
-  return `
-    <button class="border-paint-row style-color-copy-action" type="button" data-copy-color="${escapeHtml(copyValue)}" title="复制颜色值">
-      <span class="border-paint-swatch color-swatch" style="--swatch-color:${safeCssColor(border.color)}"></span>
-      <span class="border-paint-chevron" aria-hidden="true"></span>
-      <span class="border-paint-card">
-        <strong>${escapeHtml(border.token || colorLabel(border.color))}</strong>
-        <span class="border-paint-divider"></span>
-        <span class="border-paint-meta"><span>${escapeHtml(colorLabel(border.color))}</span><span>${escapeHtml(borderOpacityLabel(border))}</span></span>
-        <small>HEX</small>
-      </span>
-    </button>
-  `;
+  const title = border.lineAlignment === "inside" ? "内边框"
+    : border.lineAlignment === "outside" ? "外边框"
+    : border.lineAlignment === "center" ? "居中边框" : "边框";
+  const width = border.width > 0
+    ? `<div class="detail-row text-spacing-row"><dt>粗细</dt><dd><span>${unitValue(border.width)}</span></dd></div>`
+    : "";
+  return colorSection(title, width + colorRow(border));
 }
 
 function radiusSummary(radius: LayerRadius): string | null {
@@ -2463,17 +2610,6 @@ function textAlignmentLabel(value: string): string {
     right: "右对齐",
     justify: "两端对齐",
     justified: "两端对齐",
-  };
-  return labels[value.toLowerCase()] || value;
-}
-
-function verticalAlignmentLabel(value: string): string {
-  const labels: Record<string, string> = {
-    top: "顶部对齐",
-    center: "垂直居中对齐",
-    middle: "垂直居中对齐",
-    center_vertical: "垂直居中对齐",
-    bottom: "底部对齐",
   };
   return labels[value.toLowerCase()] || value;
 }
@@ -2506,26 +2642,60 @@ function textMetricValue(value: number | null, unit: string | null, defaultUnit:
   return `${numberValue(value)}${defaultUnit}`;
 }
 
-function colorOpacityLabel(value: string | null): string {
-  if (!value) return "";
-  const rgba = value.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/i);
-  if (rgba) return `${Math.round(Number(rgba[1]) * 100)}%`;
-  return "100%";
+function colorFormats(value: string, opacityFactor = 1) {
+  const color = value.trim();
+  let channels: number[];
+  let alpha: number;
+  const hex = color.match(/^#([a-f\d]{3,4}|[a-f\d]{6}|[a-f\d]{8})$/i);
+  const rgb = color.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (hex) {
+    const digits = hex[1].length <= 4 ? [...hex[1]].map((c) => c + c).join("") : hex[1];
+    channels = [0, 2, 4].map((offset) => parseInt(digits.slice(offset, offset + 2), 16));
+    alpha = digits.length === 8 ? parseInt(digits.slice(6), 16) / 255 : 1;
+  } else if (rgb) {
+    channels = rgb.slice(1, 4).map((v) => Math.min(255, Math.round(Number(v))));
+    alpha = Math.min(1, Number(rgb[4] ?? 1));
+  } else {
+    // Let the WebView normalize other CSS forms such as hsl() and percentage RGB.
+    if (!CSS.supports("color", color)) return null;
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return null;
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const pixel = ctx.getImageData(0, 0, 1, 1).data;
+    channels = Array.from(pixel.slice(0, 3));
+    alpha = pixel[3] / 255;
+  }
+  // Lanhu often stores the same fill opacity both in rgba() and in the
+  // paint opacity field. Avoid multiplying that value twice.
+  const hasExplicitAlpha = Boolean(rgb?.[4]) || Boolean(hex && hex[1].length === 4 || hex && hex[1].length === 8);
+  if (!hasExplicitAlpha || alpha >= 0.999) alpha *= opacityFactor;
+  alpha = Math.max(0, Math.min(1, alpha));
+  const byte = (n: number) => Math.round(n).toString(16).padStart(2, "0").toUpperCase();
+  const digits = channels.map(byte).join("");
+  const opacity = byte(alpha * 255);
+  const [r, g, b] = channels.map((v) => v / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const lightness = (max + min) / 2;
+  const saturation = delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0;
+  const hue = !delta ? 0 : max === r ? (g - b) / delta
+    : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+  const a = Number(alpha.toFixed(3));
+  const formats = {
+    HEX: `#${digits}`,
+    AHEX: `#${opacity}${digits}`,
+    HEXA: `#${digits}${opacity}`,
+    RGBA: `${channels.join(", ")}, ${a}`,
+    HSLA: `${Math.round(hue * 60 + 360) % 360}, ${Math.round(saturation * 100)}%, ${Math.round(lightness * 100)}%, ${a}`,
+  };
+  return { formats, swatch: `rgba(${formats.RGBA})`, opacity: `${Math.round(alpha * 100)}%` };
 }
 
-function paintOpacityLabel(paint: LayerPaint): string {
-  const rgba = paint.color?.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/i);
-  const colorOpacity = rgba ? Number(rgba[1]) : 1;
-  return `${Math.round(Math.max(0, Math.min(1, colorOpacity * paint.opacity)) * 100)}%`;
-}
+let clearCopyFeedback: (() => void) | undefined;
 
-function borderOpacityLabel(border: LayerBorder): string {
-  const rgba = border.color?.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/i);
-  const colorOpacity = rgba ? Number(rgba[1]) : 1;
-  return `${Math.round(Math.max(0, Math.min(1, colorOpacity * border.opacity)) * 100)}%`;
-}
-
-async function copyStyleColor(value: string, target: HTMLButtonElement) {
+async function copyStyleColor(value: string, target: HTMLElement) {
   if (!value) return;
   try {
     await navigator.clipboard.writeText(value);
@@ -2536,33 +2706,76 @@ async function copyStyleColor(value: string, target: HTMLButtonElement) {
     textarea.style.opacity = "0";
     document.body.append(textarea);
     textarea.select();
-    document.execCommand("copy");
-    textarea.remove();
+    try {
+      if (!document.execCommand("copy")) return;
+    } finally {
+      textarea.remove();
+    }
   }
-  const previous = target.dataset.copyLabel || target.title;
-  target.dataset.copyLabel = previous;
-  target.title = "复制成功";
+  if (!target.isConnected || target.dataset.copyColor !== value) return;
+  clearCopyFeedback?.();
   target.classList.add("is-copied");
-  window.setTimeout(() => {
-    target.title = "复制颜色值";
+  const feedback = document.createElement("span");
+  feedback.className = "copy-feedback";
+  feedback.setAttribute("role", "status");
+  feedback.textContent = "复制成功";
+  target.append(feedback);
+  const clear = () => {
+    window.clearTimeout(timer);
+    feedback.remove();
     target.classList.remove("is-copied");
-  }, 1200);
+    clearCopyFeedback = undefined;
+  };
+  const timer = window.setTimeout(clear, 1200);
+  clearCopyFeedback = clear;
 }
 
-function textColorRow(style: LayerTextStyle): string {
+function colorRow(style: Pick<LayerTextStyle, "color" | "token"> & { opacity?: number }): string {
   if (!style.color) return "";
+  const color = colorFormats(style.color, style.opacity);
+  if (!color) return "";
+  const hex = color.formats.HEX;
+  const options = Object.entries(color.formats).map(([format, value]) => `
+    <button type="button" data-color-format="${format}" aria-pressed="${format === "HEX"}" value="${value}">
+      <span>${format}</span><span>${value}</span>
+    </button>`).join("");
   return `
-    <div class="detail-row">
-      <dt>颜色</dt>
-      <dd class="text-color-value">
-        <span class="color-swatch text-color-swatch" style="--swatch-color:${safeCssColor(style.color)}"></span>
-        <span class="text-color-code">
-          <strong>${escapeHtml(colorLabel(style.color))}</strong>
-          ${style.token ? `<small>${escapeHtml(style.token)}</small>` : ""}
-        </span>
-        <span>${escapeHtml(colorOpacityLabel(style.color))}</span>
+    <div class="detail-row text-color-row">
+      <dt>
+        <button type="button" class="text-color-toggle" aria-label="颜色格式" aria-expanded="false">
+          <span class="color-swatch" style="--swatch-color:${color.swatch}"></span>
+          <span class="border-paint-chevron" aria-hidden="true"></span>
+        </button>
+        <div class="color-format-menu hidden" role="group" aria-label="选择颜色格式">${options}</div>
+      </dt>
+      <dd>
+        <div class="text-color-card">
+          ${style.token ? `<span class="text-color-token">${escapeHtml(style.token)}</span>` : ""}
+          <span class="text-color-values"><span><button class="text-color-display" type="button" data-copy-color="${hex}">${hex}</button></span><span class="text-color-opacity">${color.opacity}</span></span>
+        </div>
+        <small>HEX</small>
       </dd>
     </div>
+  `;
+}
+
+function textColorSection(styles: LayerTextStyle[]): string {
+  const colors = new Map<string, LayerTextStyle>();
+  for (const style of styles) {
+    if (style.color) colors.set(JSON.stringify([style.color, style.token]), style);
+  }
+  return colorSection("颜色", Array.from(colors.values(), colorRow).join(""));
+}
+
+function colorSection(title: string, rows: string): string {
+  if (!rows) return "";
+  return `
+    <section class="detail-section text-properties color-section">
+      <h4>${title}</h4>
+      <div class="text-style-group">
+        <dl class="detail-table">${rows}</dl>
+      </div>
+    </section>
   `;
 }
 
@@ -2588,7 +2801,7 @@ function normalizedTextStyles(text: LayerText): LayerTextStyle[] {
   }];
 }
 
-function textStyleMarkup(style: LayerTextStyle, showTitle: boolean): string {
+function textStyleMarkup(style: LayerTextStyle): string {
   const font = style.postScriptName || style.fontFamily;
   const weight = fontWeightLabel(style);
   const fontSize = textMetricValue(style.fontSize, null, selectedPlatform === "ios" ? "pt" : "sp");
@@ -2600,15 +2813,15 @@ function textStyleMarkup(style: LayerTextStyle, showTitle: boolean): string {
   );
   return `
     <section class="text-style-group">
-      ${showTitle ? `<h5>“ ${escapeHtml(style.content)} ”</h5>` : ""}
       <dl class="detail-table compact">
         ${font ? detailRow("字体", font) : ""}
         ${weight ? detailRow("字重", weight) : ""}
         ${style.alignment ? detailRow("对齐", textAlignmentLabel(style.alignment)) : ""}
-        ${style.verticalAlignment ? detailRow("垂直对齐", verticalAlignmentLabel(style.verticalAlignment)) : ""}
-        ${textColorRow(style)}
+        ${colorRow(style)}
         ${fontSize ? detailRow("字号", fontSize) : ""}
-        ${letterSpacing ? detailRow("字间距", letterSpacing) : ""}
+        ${letterSpacing ? `<div class="detail-row text-spacing-row">
+          <dt>空间</dt><dd><span>${escapeHtml(letterSpacing)}</span><small>字间距</small></dd>
+        </div>` : ""}
         ${lineHeight ? detailRow("行高", lineHeight) : ""}
         ${detailRow("内容", style.content)}
       </dl>
@@ -2731,7 +2944,6 @@ function renderCommentPopover(comment: DesignComment) {
 
 function renderSliceOutlines(capture: CaptureResult | null) {
   sliceOutlines.replaceChildren();
-  sliceOutlines.classList.toggle("is-all-slices", showingAllSlices);
   if (!capture) return;
   const coordinate = androidFrame(currentDesign(capture) || undefined);
   if (!coordinate) return;
@@ -2770,9 +2982,9 @@ function renderAllSlicesPanel(capture: CaptureResult) {
   const storedScales = (() => {
     try {
       const value = JSON.parse(storedValue("designbridge.slice-export.android-scales") || "null");
-      return Array.isArray(value) && value.length > 0 ? value : ["xxhdpi"];
+      return Array.isArray(value) && value.length > 0 ? value : ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"];
     } catch {
-      return ["xxhdpi"];
+      return ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"];
     }
   })();
   inspectorDetails.classList.remove("hidden");
@@ -2781,12 +2993,12 @@ function renderAllSlicesPanel(capture: CaptureResult) {
     <section class="all-slices-panel">
       <div class="all-slices-heading">
         <h3>切图</h3>
-        <span class="all-slices-selected">已选 ${layers.length} 个切图</span>
       </div>
       <label class="all-slices-select-all">
         <input type="checkbox" checked data-all-slices-select-all />
         <span class="all-slice-check" aria-hidden="true">✓</span>
         <span>全选</span>
+        <span class="all-slices-selected">已选 ${layers.length} 个切图</span>
       </label>
       <div class="all-slices-list">
         ${layers.map((layer, index) => {
@@ -2801,7 +3013,7 @@ function renderAllSlicesPanel(capture: CaptureResult) {
               <span class="all-slice-image">${source ? `<img src="${escapeHtml(source)}" alt="" />` : ""}</span>
               <span class="all-slice-copy">
                 <strong title="${escapeHtml(slice?.name || layer.name)}">${escapeHtml(slice?.name || layer.name)}</strong>
-                <small>${escapeHtml(size)}${layer.frame ? ` · ${numberValue(layer.frame.x)}, ${numberValue(layer.frame.y)}` : ""}</small>
+                <small>${escapeHtml(size)}</small>
               </span>
             </button>
           `;
@@ -2811,8 +3023,9 @@ function renderAllSlicesPanel(capture: CaptureResult) {
     <section class="all-slices-download">
       <div class="all-slices-download-heading">
         <h3>下载配置</h3>
-        <span>⌄</span>
+        <button class="all-slices-download-toggle" type="button" aria-label="展开或收起下载配置" aria-expanded="true" data-toggle-all-slices-download>⌄</button>
       </div>
+      <div class="all-slices-download-body">
       <div class="all-slices-controls">
         <label>
           <span>下载切图样式</span>
@@ -2824,20 +3037,25 @@ function renderAllSlicesPanel(capture: CaptureResult) {
         </label>
         <label>
           <span>切图使用平台</span>
-          <select disabled>
-            <option>Android</option>
+          <select data-all-slices-platform>
+            <option value="ios">iOS</option>
+            <option value="android" selected>Android</option>
           </select>
         </label>
       </div>
       <div class="all-slices-scale-list">
         ${["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"].map((scale) => `
-          <label>
+          <label data-scale-option="${scale}">
             <input type="checkbox" value="${scale}" data-all-slices-scale ${storedScales.includes(scale) ? "checked" : ""} />
-            <span>${scale === "mdpi" ? "mipmap-mdpi" : `mipmap-${scale}`}</span>
+            <span data-scale-label>${scale === "mdpi" ? "mipmap-mdpi" : `mipmap-${scale}`}</span>
           </label>
         `).join("")}
       </div>
       <button class="slice-download-button all-slices-download-button" type="button" data-all-slices-download>
+        确定
+      </button>
+      </div>
+      <button class="slice-download-button all-slices-collapsed-download-button" type="button" data-all-slices-download>
         下载 ${layers.length} 个切图
       </button>
     </section>
@@ -2845,9 +3063,41 @@ function renderAllSlicesPanel(capture: CaptureResult) {
   showSliceExportPanel(null);
 }
 
+function updateAllSlicesPlatformLabels(platform: string) {
+  const ios = platform === "ios";
+  const labels = ios
+    ? ["标准点 @1x", "视网膜 @2x", "高清视网膜 @3x"]
+    : ["mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"];
+  const scales = ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"];
+  const storageKey = `designbridge.slice-export.${ios ? "ios" : "android"}-scales`;
+  let selected: string[];
+  try {
+    const value = JSON.parse(storedValue(storageKey) || "null");
+    selected = Array.isArray(value) ? value : (ios ? scales.slice(0, 3) : scales);
+  } catch {
+    selected = ios ? scales.slice(0, 3) : scales;
+  }
+  for (const option of layerDetails.querySelectorAll<HTMLElement>("[data-scale-option]")) {
+    const index = scales.indexOf(option.dataset.scaleOption || "");
+    option.hidden = ios && index > 2;
+    const input = option.querySelector<HTMLInputElement>("input[data-all-slices-scale]");
+    if (input) input.checked = selected.includes(input.value);
+    const label = option.querySelector<HTMLElement>("[data-scale-label]");
+    if (label && index >= 0) label.textContent = labels[ios ? index : index] || "";
+  }
+}
+
+function persistAllSlicesScales() {
+  const platform = layerDetails.querySelector<HTMLSelectElement>("[data-all-slices-platform]")?.value === "ios" ? "ios" : "android";
+  const selected = [...layerDetails.querySelectorAll<HTMLInputElement>("input[data-all-slices-scale]:checked")]
+    .map((input) => input.value);
+  localStorage.setItem(`designbridge.slice-export.${platform}-scales`, JSON.stringify(selected));
+}
+
 function showAllSlices(capture: CaptureResult) {
   showingAllSlices = true;
   selectedLayerId = null;
+  layerHighlight.classList.add("hidden");
   selectedCommentId = null;
   hitStack = null;
   renderSliceOutlines(capture);
@@ -2911,13 +3161,11 @@ function renderLayerSelection() {
       const unit = selectedPlatform === "ios" ? "pt" : "dp";
       layerHighlightWidth.textContent = `${numberValue(layer.frame.width)}${unit}`;
       layerHighlightHeight.textContent = `${numberValue(layer.frame.height)}${unit}`;
+      layerHighlight.classList.toggle("is-slice", Boolean(layer.hasSlice));
       layerHighlight.classList.remove("hidden");
     }
   }
 
-  const hitPosition = hitStack?.captureId === capture.captureId
-    ? hitStack.layerIds.indexOf(layer.id)
-    : -1;
   const frameRows = layer.frame
     ? `
       <div class="detail-row">
@@ -2930,12 +3178,8 @@ function renderLayerSelection() {
       </div>
     `
     : detailRow("Frame", "无有效坐标");
-  const fills = layer.fills.length
-    ? `<div class="style-list">${layer.fills.map(paintMarkup).join("")}</div>`
-    : "";
-  const borders = layer.borders.length
-    ? `<div class="style-subsection"><h4>边框</h4><div class="border-paint-list">${layer.borders.map(borderMarkup).join("")}</div></div>`
-    : "";
+  const isTextLayer = layer.layerType === "textLayer";
+  const borders = layer.borders.map(borderMarkup).join("");
   const effects = [
     ...layer.shadows.map(
       (shadow) => `${shadow.shadowType} ${numberValue(shadow.offsetX)}, ${numberValue(shadow.offsetY)}, ${numberValue(shadow.blur)}dp`,
@@ -2943,46 +3187,46 @@ function renderLayerSelection() {
     ...layer.blurs.map((blur) => `${blur.blurType} ${numberValue(blur.radius)}dp`),
   ];
   const textStyles = layer.text ? normalizedTextStyles(layer.text) : [];
-  const radius = radiusSummary(layer.radius);
+  const slice = slicesForLayer(capture, layer)[0] || null;
+  const hasComponentStyle = layer.fills.length > 0 || layer.borders.length > 0
+    || Object.values(layer.radius).some((value) => value > 0) || layer.shadows.length > 0 || layer.blurs.length > 0;
+  const isSliceLayer = !isTextLayer && (layer.hasSlice || Boolean(slice)) && !hasComponentStyle;
+  const radius = isTextLayer || isSliceLayer ? null : radiusSummary(layer.radius);
   const text = layer.text
     ? `
-      <div class="style-subsection">
+      <div class="style-subsection text-properties">
         <h4>文本</h4>
-        <p class="text-content">${escapeHtml(layer.text.content)}</p>
-        ${textStyles.map((style) => textStyleMarkup(style, textStyles.length > 1)).join("")}
+        ${textStyles.map(textStyleMarkup).join("")}
       </div>
     `
     : "";
 
   layerDetails.innerHTML = `
-    <section class="detail-section">
+    <section class="detail-section${isSliceLayer ? " slice-layer-section" : ""}">
       <div class="detail-heading">
         <h3>组件</h3>
-        ${hitPosition >= 0 && hitStack && hitStack.layerIds.length > 1 ? `<span>${hitPosition + 1} / ${hitStack.layerIds.length} 层</span>` : ""}
       </div>
       <div class="component-name" title="${escapeHtml(layer.name)}">${escapeHtml(layer.name)}</div>
     </section>
-    <section class="detail-section">
+    <section class="detail-section${isSliceLayer ? " slice-layer-section" : ""}">
       <h3>样式信息</h3>
       <dl class="detail-table">
         ${detailRow("图层", layer.name)}
-        ${detailRow("类型", layerTypeLabel(layer.layerType))}
         ${frameRows}
         ${detailRow("不透明度", `${Math.round(layer.opacity * 100)}%`)}
         ${layer.rotation !== 0 ? detailRow("旋转", `${numberValue(layer.rotation)}°`) : ""}
         ${radius ? detailRow("圆角", radius) : ""}
       </dl>
-      ${fills}
-      ${borders}
       ${effects.length ? `<div class="style-subsection"><h4>效果</h4><p class="effect-copy">${effects.map(escapeHtml).join("<br>")}</p></div>` : ""}
       ${text}
     </section>
+    ${isTextLayer ? textColorSection(textStyles) : colorSection("颜色", layer.fills.map(paintMarkup).join(""))}
+    ${borders}
   `;
 
-  const slice = slicesForLayer(capture, layer)[0] || null;
   const sliceIndex = slice ? captureSlices(capture).indexOf(slice) : -1;
   const designDataCapture = design ? captureForDesignData(capture, design) : capture;
-  showSliceExportPanel({
+  showSliceExportPanel(isTextLayer || (!layer.hasSlice && !slice) ? null : {
     captureId: designDataCapture.captureId,
     layerId: layer.id,
     layerName: layer.name,
@@ -3394,7 +3638,7 @@ function selectLayerAt(clientX: number, clientY: number) {
   const currentIndex = samePoint && selectedLayerId ? layerIds.indexOf(selectedLayerId) : -1;
   const index = layerIds.length > 0 ? (currentIndex + 1) % layerIds.length : -1;
   hitStack = layerIds.length
-    ? { captureId: point.capture.captureId, x: point.x, y: point.y, layerIds, index }
+    ? { captureId: point.capture.captureId, x: point.x, y: point.y }
     : null;
   selectedLayerId = index >= 0 ? layerIds[index] : null;
   selectedCommentId = null;
@@ -3430,6 +3674,7 @@ function closeDeleteDialog() {
   pendingDeleteDesigns = null;
   pendingPageRecapture = null;
   pendingClearCache = false;
+  pendingClearAllLocalData = false;
   deleteConfirmTitle.textContent = "删除抓取记录";
   deleteConfirmButton.disabled = false;
   deleteCancelButton.disabled = false;
@@ -3525,12 +3770,24 @@ function requestClearCache() {
   deleteConfirmDialog.focus({ preventScroll: true });
 }
 
+function requestClearAllLocalData() {
+  pendingClearAllLocalData = true;
+  deleteConfirmTitle.textContent = "清除所有本地数据";
+  deleteConfirmMessage.textContent = "确定清除所有应用本地数据吗？这会删除抓取文件、图层和切图缓存、任务记录、历史记录以及 WebView 本地数据。此操作无法撤销。";
+  deleteConfirmError.textContent = "";
+  deleteConfirmError.classList.add("hidden");
+  deleteConfirmButton.textContent = "确认清除全部数据";
+  deleteConfirmDialog.showModal();
+  deleteConfirmDialog.focus({ preventScroll: true });
+}
+
 async function confirmCaptureDeletion() {
   const capture = history.find((item) => item.captureId === pendingDeleteCaptureId);
   const designDeletion = pendingDeleteDesigns;
   const pageRecapture = pendingPageRecapture;
   const clearCache = pendingClearCache;
-  if (!capture && !designDeletion && !clearCache) {
+  const clearAllLocalData = pendingClearAllLocalData;
+  if (!capture && !designDeletion && !clearCache && !clearAllLocalData) {
     closeDeleteDialog();
     return;
   }
@@ -3546,6 +3803,14 @@ async function confirmCaptureDeletion() {
       closeDeleteDialog();
       renderEmptyCapture();
       setStatus("所有页面已清除", "success");
+      return;
+    }
+    if (clearAllLocalData) {
+      await invoke("clear_all_local_data");
+      try { window.localStorage.clear(); } catch { /* unavailable */ }
+      closeDeleteDialog();
+      setStatus("所有本地数据已清除，正在重置应用", "success");
+      window.setTimeout(() => window.location.reload(), 120);
       return;
     }
     const deletedSelected = designDeletion
@@ -3599,6 +3864,7 @@ async function confirmCaptureDeletion() {
 type StartCaptureOptions = {
   force?: boolean;
   recordHistory?: boolean;
+  historyUrl?: string;
 };
 
 function refreshSelectedDesign() {
@@ -3612,7 +3878,7 @@ function refreshSelectedPageList() {
   void startCapture(listCapture.sourceUrl, { force: true, recordHistory: false });
 }
 
-async function startCapture(sourceUrl = urlInput.value.trim(), options: StartCaptureOptions = {}) {
+async function startCapture(sourceUrl: string, options: StartCaptureOptions = {}) {
   clearError();
   let parsed: URL;
   try {
@@ -3628,7 +3894,7 @@ async function startCapture(sourceUrl = urlInput.value.trim(), options: StartCap
   }
 
   const normalizedUrl = parsed.toString();
-  if (options.recordHistory !== false) rememberLinkHistoryUrl(normalizedUrl);
+  if (options.recordHistory !== false) rememberLinkHistoryUrl(options.historyUrl || normalizedUrl);
   const key = captureSourceKey(normalizedUrl);
   if (activeCaptureKey && activeCaptureKey !== key) {
     renderHistory();
@@ -3743,13 +4009,40 @@ async function startCapture(sourceUrl = urlInput.value.trim(), options: StartCap
   }
 }
 
+// Only the top input requests the project root. Internal captures retain their page selection.
+function projectCaptureUrl(input: string): string {
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    return input;
+  }
+  const queryIndex = url.hash.indexOf("?");
+  const fragment = new URLSearchParams(queryIndex < 0 ? "" : url.hash.slice(queryIndex + 1));
+  const projectId = fragment.get("project_id") || fragment.get("pid")
+    || url.searchParams.get("project_id") || url.searchParams.get("pid");
+  if (!projectId) return input;
+
+  const teamId = fragment.get("tid") || fragment.get("team_id")
+    || url.searchParams.get("tid") || url.searchParams.get("team_id");
+  const params = new URLSearchParams();
+  if (teamId) params.set("tid", teamId);
+  params.set("pid", projectId);
+  url.pathname = "/web/";
+  url.search = "";
+  url.hash = `/item/project/stage?${params}`;
+  return url.toString();
+}
+
 captureForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  void startCapture();
+  const inputUrl = urlInput.value.trim();
+  void startCapture(projectCaptureUrl(inputUrl), { historyUrl: inputUrl, force: true });
 });
 
 installPluginButton.addEventListener("click", () => void installCodexPlugin());
 clearCacheButton.addEventListener("click", requestClearCache);
+void listen("clear-all-local-data-requested", () => requestClearAllLocalData());
 installBrowserExtensionButton.addEventListener("click", () => void installBrowserExtension());
 captureMethodButtons.forEach((button) => {
   button.addEventListener("click", () => {
@@ -3999,7 +4292,32 @@ artboardScroll.addEventListener(
   { passive: false },
 );
 
+function closeColorFormats() {
+  const toggle = layerDetails.querySelector<HTMLButtonElement>('.text-color-toggle[aria-expanded="true"]');
+  if (!toggle) return;
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.nextElementSibling?.classList.add("hidden");
+  return toggle;
+}
+
+document.addEventListener("pointerdown", (event) => {
+  if (!(event.target as Element).closest(".text-color-toggle, .color-format-menu")) closeColorFormats();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeColorFormats()?.focus();
+});
+
 layerDetails.addEventListener("click", (event) => {
+  const downloadToggle = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-toggle-all-slices-download]");
+  if (downloadToggle) {
+    const downloadPanel = downloadToggle.closest<HTMLElement>(".all-slices-download");
+    const downloadBody = downloadPanel?.querySelector<HTMLElement>(".all-slices-download-body");
+    if (!downloadBody) return;
+    const expanded = downloadToggle.getAttribute("aria-expanded") === "true";
+    downloadToggle.setAttribute("aria-expanded", String(!expanded));
+    downloadBody.classList.toggle("hidden", expanded);
+    return;
+  }
   const allSliceTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-all-slice-index]");
   if (allSliceTarget && selectedCapture) {
     const index = Number(allSliceTarget.dataset.allSliceIndex);
@@ -4012,8 +4330,47 @@ layerDetails.addEventListener("click", (event) => {
     }
     return;
   }
+  const colorToggle = (event.target as HTMLElement).closest<HTMLButtonElement>(".text-color-toggle");
+  if (colorToggle) {
+    clearCopyFeedback?.();
+    if (closeColorFormats() === colorToggle) return;
+    const menu = colorToggle.nextElementSibling as HTMLElement;
+    colorToggle.setAttribute("aria-expanded", "true");
+    menu.classList.remove("hidden", "opens-up");
+    const panel = inspectorDetails.getBoundingClientRect();
+    const toggle = colorToggle.getBoundingClientRect();
+    const above = toggle.top - panel.top;
+    const below = panel.bottom - toggle.bottom;
+    const opensUp = below < menu.scrollHeight + 10 && above > below;
+    menu.classList.toggle("opens-up", opensUp);
+    menu.style.maxHeight = `${Math.max(40, (opensUp ? above : below) - 10)}px`;
+    return;
+  }
+  const formatTarget = (event.target as HTMLElement).closest<HTMLButtonElement>(".color-format-menu button");
+  if (formatTarget) {
+    const row = formatTarget.closest<HTMLElement>(".text-color-row");
+    const display = row?.querySelector<HTMLElement>(".text-color-display");
+    const label = row?.querySelector("small");
+    const opacity = row?.querySelector<HTMLElement>(".text-color-opacity");
+    const format = formatTarget.dataset.colorFormat;
+    if (row && display && label && opacity && format) {
+      clearCopyFeedback?.();
+      const value = format === "RGBA" || format === "HSLA"
+        ? `${format.toLowerCase()}(${formatTarget.value})`
+        : formatTarget.value;
+      display.textContent = value;
+      display.dataset.copyColor = value;
+      label.textContent = format;
+      opacity.hidden = format !== "HEX";
+      for (const option of row.querySelectorAll("[data-color-format]")) {
+        option.setAttribute("aria-pressed", String(option === formatTarget));
+      }
+    }
+    closeColorFormats();
+    return;
+  }
   const colorTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-copy-color]");
-  if (colorTarget) {
+  if (colorTarget && !colorTarget.closest(".color-format-menu")) {
     void copyStyleColor(colorTarget.dataset.copyColor || "", colorTarget);
     return;
   }
@@ -4021,6 +4378,19 @@ layerDetails.addEventListener("click", (event) => {
   if (!target) return;
   const index = Number(target.dataset.previewSliceIndex);
   if (Number.isInteger(index)) showPreview(`slice-${index}`);
+});
+
+layerDetails.addEventListener("change", (event) => {
+  const scale = (event.target as HTMLInputElement).closest<HTMLInputElement>("input[data-all-slices-scale]");
+  if (scale) {
+    persistAllSlicesScales();
+    return;
+  }
+  const platform = (event.target as HTMLSelectElement).closest<HTMLSelectElement>("[data-all-slices-platform]");
+  if (platform) {
+    updateAllSlicesPlatformLabels(platform.value);
+    persistAllSlicesScales();
+  }
 });
 
 commentMarkers.addEventListener("pointerdown", (event) => {
@@ -4169,6 +4539,7 @@ async function initialize() {
 
   await listen<CaptureFailure>("capture-failed", ({ payload }) => {
     if (activeCaptureId && payload.captureId !== activeCaptureId) return;
+    showPermissionDialog(payload.message);
     const attempt = captureAttempts.find(
       (item) => item.captureId === payload.captureId || item.key === activeCaptureKey,
     );

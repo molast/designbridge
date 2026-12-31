@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, Download, Images } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TargetPlatform } from "./platform-picker";
@@ -187,10 +187,12 @@ function SliceExportPanel() {
   return (
     <section className="detail-section slice-export-panel">
       <h3>切图</h3>
-      <label className="slice-field-label" htmlFor="slice-export-name">切图名称</label>
-      <div className="slice-export-name" id="slice-export-name" title={request.slice.name}>
-        {request.slice.name}
-      </div>
+      <dl className="detail-table">
+        <div className="detail-row">
+          <dt>切图名称</dt>
+          <dd className="slice-export-name" title={request.slice.name}>{request.slice.name}</dd>
+        </div>
+      </dl>
 
       {request.slice.error ? (
         <p className="slice-state error-text">{request.slice.error}</p>
@@ -204,7 +206,7 @@ function SliceExportPanel() {
 
       <div className="slice-export-controls">
         <label>
-          <span>下载切图格式</span>
+          <span>下载切图样式</span>
           <span className="slice-select">
             <select
               value={format}
@@ -217,7 +219,7 @@ function SliceExportPanel() {
             >
               <option value="png">PNG</option>
               <option value="jpg">JPG</option>
-              <option value="webp">WEBP</option>
+              <option value="webp">WebP</option>
             </select>
             <ChevronDown aria-hidden="true" size={15} strokeWidth={2} />
           </span>
@@ -263,11 +265,9 @@ function SliceExportPanel() {
           disabled={!request.slice.src || Boolean(request.slice.error) || selectedScales.length === 0 || exporting}
           onClick={() => void exportSlices()}
         >
-          <Download aria-hidden="true" size={16} />
           {exporting ? "正在导出…" : "下载切图"}
         </button>
         <button className="slice-folder-button" type="button" onClick={request.onShowAllSlices}>
-          <Images aria-hidden="true" size={16} />
           查看所有切图
         </button>
       </div>

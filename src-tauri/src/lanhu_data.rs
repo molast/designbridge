@@ -34,6 +34,23 @@ pub(crate) fn api_url(route: &LanhuRoute) -> Result<Url, String> {
     Ok(url)
 }
 
+pub(crate) fn project_images_url(route: &LanhuRoute, position: Option<&str>) -> Result<Url, String> {
+    let mut url = api_url(route)?;
+    if route.image_id.is_none() {
+        let mut query = url.query_pairs_mut();
+        query.clear();
+        let project_id = route.project_id.as_deref().ok_or_else(|| "链接中缺少项目 ID".to_string())?;
+        query.append_pair("pid", project_id);
+        query.append_pair("project_id", project_id);
+        query.append_pair("dds_status", "1");
+        if let Some(team_id) = route.team_id.as_deref() { query.append_pair("team_id", team_id); }
+        if let Some(position) = position { query.append_pair("position", position); }
+        query.append_pair("show_cb_src", "1");
+        query.append_pair("comment", "1");
+    }
+    Ok(url)
+}
+
 pub(crate) async fn request_lanhu_json(
     client: &Client,
     url: Url,
@@ -50,14 +67,20 @@ pub(crate) async fn request_lanhu_json(
             .await
             .map_err(|error| format!("读取蓝湖接口响应失败：{error}"))?;
         if status.as_u16() == 418 && attempt < 2 {
+            // Keep retrying rate-limited responses, but retain the response
+            // body when the final attempt is reached. Lanhu uses HTTP 418
+            // for both throttling and project-permission failures.
             tokio::time::sleep(Duration::from_millis(700 * (attempt + 1))).await;
             continue;
         }
         if !status.is_success() {
-            return Err(format!("蓝湖接口返回 HTTP {status}"));
+            return Err(lanhu_http_error(status, &body));
         }
         let value = serde_json::from_str::<serde_json::Value>(&body)
             .map_err(|_| "蓝湖接口返回的不是 JSON，可能尚未完成登录".to_string())?;
+        if let Some(message) = find_permission_message(&value) {
+            return Err(message);
+        }
         if let Some(code) = value.get("code") {
             let success = code
                 .as_str()
@@ -76,6 +99,49 @@ pub(crate) async fn request_lanhu_json(
         return Ok(value);
     }
     unreachable!("蓝湖接口请求重试循环未返回")
+}
+
+fn find_permission_message(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let lower = text.to_ascii_lowercase();
+            (lower.contains("you don't have the permission")
+                || lower.contains("permission to access this project")
+                || text.contains("无权限访问该项目")
+                || text.contains("没有权限访问该项目"))
+                .then(|| text.trim().to_string())
+        }
+        serde_json::Value::Array(items) => items.iter().find_map(find_permission_message),
+        serde_json::Value::Object(object) => object.values().find_map(find_permission_message),
+        _ => None,
+    }
+}
+
+fn lanhu_http_error(status: reqwest::StatusCode, body: &str) -> String {
+    let trimmed = body.trim();
+    if !trimmed.is_empty() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            if let Some(message) = value
+                .get("msg")
+                .or_else(|| value.get("message"))
+                .or_else(|| value.get("error"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+            {
+                return message.to_string();
+            }
+            if let Some(message) = value.as_str().map(str::trim).filter(|message| !message.is_empty()) {
+                return message.to_string();
+            }
+        }
+        // The permission endpoint has also returned plain text. Preserve it
+        // so the caller can distinguish a missing seat from an expired login.
+        if !trimmed.starts_with('<') {
+            return trimmed.to_string();
+        }
+    }
+    format!("蓝湖接口返回 HTTP {status}")
 }
 
 pub(crate) fn response_data(value: &serde_json::Value) -> &serde_json::Value {
@@ -732,6 +798,7 @@ pub(crate) fn layer_borders(value: &serde_json::Value) -> Vec<LayerBorder> {
                 .unwrap_or(true)
         })
         .map(|border| LayerBorder {
+            line_alignment: value_string(border, &["lineAlignment"]),
             width: finite_number(border, &["width"]).unwrap_or(0.0),
             style: value_string(border, &["style"]).unwrap_or_else(|| "solid".to_string()),
             color: color_value(border),

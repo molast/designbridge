@@ -438,8 +438,8 @@ pub(crate) fn start_browser_extension_capture(
 ) -> Result<String, String> {
     let parsed_url = lanhu_url(&url)?;
     let route = lanhu_route(&parsed_url);
-    if route.project_id.is_none() || route.image_id.is_none() {
-        return Err("请粘贴具体的蓝湖设计稿链接".to_string());
+    if route.project_id.is_none() {
+        return Err("链接中缺少蓝湖项目 ID".to_string());
     }
 
     let status = browser_extension_status_value(&browser, &runtime)?;

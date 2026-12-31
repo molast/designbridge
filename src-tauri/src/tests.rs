@@ -709,3 +709,18 @@
         assert!(slices[0].skipped && slices[0].error.is_none());
         assert!(!slices[1].skipped && slices[1].error.is_some());
     }
+
+    #[test]
+    fn reads_alignment_of_enabled_borders() {
+        let borders = layer_borders(&serde_json::json!({"style":{"borders":[
+            {"lineAlignment":"outside", "isEnabled":false},
+            {"lineAlignment":"inside", "width":1, "color":{"value":"#F0F0F0"}},
+            {"lineAlignment":"center", "width":2},
+            {"width":3}
+        ]}}));
+        assert_eq!(borders.len(), 3);
+        assert_eq!(borders[0].line_alignment.as_deref(), Some("inside"));
+        assert_eq!(borders[0].width, 1.0);
+        assert_eq!(borders[1].line_alignment.as_deref(), Some("center"));
+        assert_eq!(borders[2].line_alignment, None);
+    }

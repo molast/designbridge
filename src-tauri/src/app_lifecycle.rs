@@ -1,4 +1,5 @@
 use tauri::{
+    Emitter,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     ActivationPolicy, Manager,
@@ -8,9 +9,21 @@ use tauri_plugin_opener::OpenerExt;
 pub fn configure(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let show_item = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
     let website_item = MenuItem::with_id(app, "website", "打开官方网站", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
+    let cache_separator = PredefinedMenuItem::separator(app)?;
+    let clear_cache_item = MenuItem::with_id(app, "clear-cache", "清除缓存", true, None::<&str>)?;
+    let quit_separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, Some("CmdOrCtrl+Q"))?;
-    let tray_menu = Menu::with_items(app, &[&show_item, &website_item, &separator, &quit_item])?;
+    let tray_menu = Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &website_item,
+            &cache_separator,
+            &clear_cache_item,
+            &quit_separator,
+            &quit_item,
+        ],
+    )?;
     let app_handle = app.clone();
     let tray = TrayIconBuilder::new().menu(&tray_menu).tooltip("DesignBridge");
     #[cfg(target_os = "macos")]
@@ -30,6 +43,9 @@ pub fn configure(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
                     "https://github.com/molast/designbridge",
                     None::<&str>,
                 );
+            }
+            "clear-cache" => {
+                let _ = app.emit("clear-all-local-data-requested", ());
             }
             "quit" => app.exit(0),
             _ => {}

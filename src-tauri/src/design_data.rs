@@ -149,6 +149,8 @@ pub struct LayerPaint {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerBorder {
+    #[serde(default)]
+    pub line_alignment: Option<String>,
     pub width: f64,
     pub style: String,
     pub color: Option<String>,

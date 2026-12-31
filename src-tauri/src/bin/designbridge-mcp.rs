@@ -145,7 +145,7 @@ struct GetCommentsRequest {
 #[derive(Clone, Debug)]
 struct DesignReference {
     project_id: String,
-    image_id: String,
+    image_id: Option<String>,
     node_id: Option<String>,
     rect: Option<LayerFrame>,
 }
@@ -197,10 +197,10 @@ impl DesignBridgeMcp {
             if capture.project_id != reference.project_id {
                 continue;
             }
+            if let Some(image_id) = reference.image_id.as_deref() {
             if let Some(design) = capture
                 .designs
-                .iter()
-                .find(|design| design.id == reference.image_id)
+                .iter().find(|design| design.id == image_id)
                 .cloned()
             {
                 metadata_found = true;
@@ -208,7 +208,7 @@ impl DesignBridgeMcp {
                     continue;
                 }
                 let owns_page = parse_design_reference(&capture.source_url)
-                    .map(|source| source.image_id == reference.image_id)
+                    .map(|source| source.image_id.as_deref() == Some(image_id))
                     .unwrap_or(false);
                 if owns_page {
                     return Ok((ResolvedDesign { capture: capture.clone(), design }, reference));
@@ -216,6 +216,8 @@ impl DesignBridgeMcp {
                 if fallback.is_none() {
                     fallback = Some(ResolvedDesign { capture: capture.clone(), design });
                 }
+            }} else if let Some(design) = capture.designs.iter().find(|design| design.local_path.is_some()).cloned() {
+                return Ok((ResolvedDesign { capture: capture.clone(), design }, reference));
             }
         }
         if let Some(resolved) = fallback {
@@ -224,12 +226,12 @@ impl DesignBridgeMcp {
         if metadata_found {
             return Err(format!(
                 "design is known but not loaded: project_id={}, image_id={}. Open this page in DesignBridge first.",
-                reference.project_id, reference.image_id
+                reference.project_id, reference.image_id.unwrap_or_default()
             ));
         }
         Err(format!(
             "design not found in local captures: project_id={}, image_id={}. Capture it in DesignBridge first.",
-            reference.project_id, reference.image_id
+            reference.project_id, reference.image_id.unwrap_or_default()
         ))
     }
 }
@@ -696,7 +698,7 @@ fn parse_design_reference(link: &str) -> Result<DesignReference, String> {
         if segments.len() < 2 {
             return Err("DesignBridge link must contain project id and image id".to_string());
         }
-        (segments[0].to_string(), segments[1].to_string())
+        (segments[0].to_string(), Some(segments[1].to_string()))
     } else if matches!(
         url.host_str(),
         Some("lanhuapp.com") | Some("www.lanhuapp.com") | Some("lanhu.com") | Some("www.lanhu.com")
@@ -706,10 +708,7 @@ fn parse_design_reference(link: &str) -> Result<DesignReference, String> {
             .or_else(|| query.get("pid"))
             .cloned()
             .ok_or_else(|| "Lanhu link is missing project_id/pid".to_string())?;
-        let image_id = query
-            .get("image_id")
-            .cloned()
-            .ok_or_else(|| "Lanhu link is missing image_id".to_string())?;
+        let image_id = query.get("image_id").cloned();
         (project_id, image_id)
     } else {
         return Err(
@@ -1067,7 +1066,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reference.project_id, "project-1");
-        assert_eq!(reference.image_id, "image-2");
+        assert_eq!(reference.image_id.as_deref(), Some("image-2"));
         assert_eq!(reference.node_id.as_deref(), Some("layer:3"));
         assert_eq!(reference.rect.unwrap().width, 30.0);
     }
@@ -1094,7 +1093,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reference.project_id, "p1");
-        assert_eq!(reference.image_id, "i1");
+        assert_eq!(reference.image_id.as_deref(), Some("i1"));
+    }
+
+    #[test]
+    fn parses_lanhu_project_link_without_image() {
+        let reference = parse_design_reference(
+            "https://lanhuapp.com/web/#/item/project/stage?tid=t1&pid=p1",
+        )
+        .unwrap();
+        assert_eq!(reference.project_id, "p1");
+        assert_eq!(reference.image_id, None);
     }
 
     #[test]

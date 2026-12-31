@@ -64,6 +64,7 @@
           <button class="secondary-button plugin-install-button" id="install-plugin-button" type="button">
             安装 Codex 插件
           </button>
+          <button class="secondary-button" id="configure-skill-button" type="button">Skill 管理</button>
           <button class="secondary-button" id="clear-cache-button" type="button">清除所有页面</button>
           <div class="progress-panel hidden" id="progress-panel" role="button" tabindex="0" aria-live="polite" aria-expanded="false" aria-controls="status-log-panel">
             <div class="progress-copy">
@@ -189,6 +190,16 @@
         </div>
       </div>
     </dialog>
+    <dialog class="confirm-dialog" id="skill-delete-dialog" aria-labelledby="skill-delete-title" tabindex="-1">
+      <div class="confirm-dialog-content">
+        <h2 id="skill-delete-title">删除 Skill</h2>
+        <p id="skill-delete-message"></p>
+        <div class="confirm-dialog-actions">
+          <button class="secondary-button" id="skill-delete-cancel" type="button">取消</button>
+          <button class="danger-button" id="skill-delete-confirm" type="button">删除</button>
+        </div>
+      </div>
+    </dialog>
 
     <dialog
       class="confirm-dialog browser-extension-dialog"
@@ -230,6 +241,61 @@
         <div class="confirm-dialog-actions">
           <button class="secondary-button" id="open-browser-extension-folder-button" type="button">打开扩展目录</button>
           <button class="primary-button" id="browser-extension-done-button" type="button">完成</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="confirm-dialog permission-dialog" id="permission-dialog" aria-labelledby="permission-dialog-title" tabindex="-1">
+      <div class="confirm-dialog-content">
+        <button class="dialog-close-button" id="permission-dialog-close" type="button" aria-label="关闭">×</button>
+        <h2 id="permission-dialog-title">无协作席位</h2>
+        <p>当前账号没有访问该蓝湖项目的协作席位，请联系项目管理员分配席位后重试。</p>
+        <div class="confirm-dialog-actions"><button class="primary-button" id="permission-dialog-confirm" type="button">我知道了</button></div>
+      </div>
+    </dialog>
+
+    <dialog class="confirm-dialog skill-dialog" id="skill-dialog" aria-labelledby="skill-dialog-title" tabindex="-1">
+      <div class="confirm-dialog-content">
+        <button class="dialog-close-button" id="skill-dialog-close" type="button" aria-label="关闭 Skill 管理">×</button>
+        <h2 id="skill-dialog-title">项目 Skill</h2>
+        <p>管理当前开发项目可用的 Skill。关闭“启用”后，Codex 将不会在该项目中使用它。</p>
+        <div class="skill-dialog-path" id="skill-dialog-path">当前已安装 Skill</div>
+        <div class="skill-project-current" id="skill-project-current">当前项目：正在检测…</div>
+        <div class="skill-list" id="skill-list"><div class="skill-list-empty">请先填写项目目录并加载列表</div></div>
+        <p class="confirm-dialog-error hidden" id="skill-dialog-error" role="alert"></p>
+        <div class="confirm-dialog-actions">
+          <button class="secondary-button" id="add-custom-skill-button" type="button">添加自定义 Skill</button>
+          <button class="secondary-button" id="open-skill-folder-button" type="button">打开 Skill 目录</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="confirm-dialog skill-dialog" id="custom-skill-dialog" aria-labelledby="custom-skill-dialog-title" tabindex="-1">
+      <div class="confirm-dialog-content">
+        <h2 id="custom-skill-dialog-title">添加自定义 Skill</h2>
+        <p>输入 Skill 名称，创建后会用本地编辑器打开 Markdown 文件。</p>
+        <label class="skill-project-field" for="custom-skill-name">Skill 名称</label>
+        <input class="skill-project-input" id="custom-skill-name" type="text" placeholder="例如 api-review" autocomplete="off" />
+        <p class="skill-project-hint">只能使用字母、数字、短横线和下划线，名称必须唯一。</p>
+        <p class="confirm-dialog-error hidden" id="custom-skill-error" role="alert"></p>
+        <div class="confirm-dialog-actions">
+          <button class="secondary-button" id="custom-skill-cancel-button" type="button">取消</button>
+          <button class="primary-button" id="add-skill-button" type="button">创建并编辑</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="confirm-dialog skill-editor-dialog" id="skill-editor-dialog" aria-labelledby="skill-editor-title" tabindex="-1">
+      <div class="confirm-dialog-content">
+        <button class="dialog-close-button" id="skill-editor-close" type="button" aria-label="关闭编辑器">×</button>
+        <button class="dialog-fullscreen-button" id="skill-editor-fullscreen" type="button" aria-label="全屏编辑"></button>
+        <h2 id="skill-editor-title">编辑 Skill</h2>
+        <textarea id="skill-editor-input" spellcheck="false" aria-label="Skill Markdown 内容"></textarea>
+        <p class="confirm-dialog-error hidden" id="skill-editor-error" role="alert"></p>
+        <div class="confirm-dialog-actions">
+          <button class="secondary-button" id="skill-editor-local" type="button">使用本地应用打开</button>
+          <button class="secondary-button" id="skill-editor-cancel" type="button">取消</button>
+          <button class="primary-button" id="skill-editor-save" type="button">保存</button>
         </div>
       </div>
     </dialog>

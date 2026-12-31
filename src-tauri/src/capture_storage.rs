@@ -11,6 +11,32 @@ pub(crate) fn normalize_skipped_slices(slices: &mut [CapturedSlice], failures: &
     }
 }
 
+// Older single-page records still contain the original Lanhu artboard.
+// Project records can combine artboards with overlapping layer IDs.
+pub(crate) fn restore_border_alignment(capture: &mut CaptureResult) {
+    let [design] = capture.designs.as_mut_slice() else { return; };
+    if !design.layers.iter().chain(&capture.layers)
+        .any(|layer| layer.borders.iter().any(|border| border.line_alignment.is_none()))
+    {
+        return;
+    }
+    let Some(raw) = capture.raw_metadata.iter().rev().find(|item| item.get("artboard").is_some())
+        else { return; };
+    let borders: HashMap<_, _> = collect_layers(raw).into_iter()
+        .filter(|layer| !layer.borders.is_empty())
+        .map(|layer| (layer.id, layer.borders))
+        .collect();
+    for layer in design.layers.iter_mut().chain(&mut capture.layers) {
+        if let Some(original) = borders.get(&layer.id) {
+            for (border, source) in layer.borders.iter_mut().zip(original) {
+                if border.line_alignment.is_none() {
+                    border.line_alignment.clone_from(&source.line_alignment);
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn list_saved_captures(app: tauri::AppHandle) -> Result<Vec<CaptureResult>, String> {
     let root = app
@@ -39,6 +65,7 @@ pub(crate) async fn list_saved_captures(app: tauri::AppHandle) -> Result<Vec<Cap
             for design in &mut capture.designs {
                 normalize_skipped_slices(&mut design.slices, &mut design.slice_failed_count);
             }
+            restore_border_alignment(&mut capture);
             normalize_legacy_layer_frames(&mut capture.layers);
             normalize_legacy_layer_radius(&mut capture.layers);
             // Older captures treated metadata-only sibling pages as failures.
@@ -587,4 +614,26 @@ pub(crate) async fn clear_all_saved_pages(
             .map_err(|error| format!("无法删除页面目录：{error}"))?;
     }
     Ok(deleted_pages)
+}
+
+pub(crate) async fn clear_all_local_data_impl(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, CaptureRuntime>,
+) -> Result<(), String> {
+    let root = app.path().app_data_dir().map_err(|error| format!("无法确定应用数据目录：{error}"))?;
+    let _file_guard = runtime.file_ops.lock().await;
+    let mut entries = match tokio::fs::read_dir(&root).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("无法读取应用缓存：{error}")),
+    };
+    while let Some(entry) = entries.next_entry().await.map_err(|error| format!("无法读取应用缓存：{error}"))? {
+        let path = entry.path();
+        if entry.file_type().await.map_err(|error| error.to_string())?.is_dir() {
+            tokio::fs::remove_dir_all(path).await.map_err(|error| format!("无法清除应用缓存：{error}"))?;
+        } else {
+            tokio::fs::remove_file(path).await.map_err(|error| format!("无法清除应用缓存：{error}"))?;
+        }
+    }
+    Ok(())
 }

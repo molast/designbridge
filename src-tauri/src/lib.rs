@@ -847,8 +847,8 @@ fn queue_browser_capture(
 
     let request_url = lanhu_url(&request.url)?;
     let request_route = lanhu_route(&request_url);
-    if request_route.project_id.is_none() || request_route.image_id.is_none() {
-        return Err("请在浏览器中打开具体的蓝湖设计稿页面".to_string());
+    if request_route.project_id.is_none() {
+        return Err("请在浏览器中打开蓝湖项目页面".to_string());
     }
 
     let runtime = app.state::<CaptureRuntime>();
@@ -1405,6 +1405,20 @@ fn poll_lanhu_capture(
                         let _ = app.emit("capture-complete", capture);
                         return;
                     }
+                    // Permission responses can use HTTP 418 too. Classify the
+                    // preserved Lanhu body before the generic retry branch.
+                    Err(error) if is_lanhu_permission_error(&error) => {
+                        take_source(&app.state::<CaptureRuntime>(), &capture_id);
+                        emit_failure(&app, &capture_id, "当前账号无权访问该项目，请联系蓝湖管理员分配协作席位后重试");
+                        return;
+                    }
+                    Err(error) if is_lanhu_auth_error(&error) => {
+                        take_source(&app.state::<CaptureRuntime>(), &capture_id);
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                        emit_failure(&app, &capture_id, "蓝湖登录已失效或当前账号无权访问该项目，请在弹窗中登录蓝湖后重试");
+                        return;
+                    }
                     Err(error) if is_retryable_lanhu_error(&error) => {
                         if is_rate_limited_lanhu_error(&error) && attempt >= 5 {
                             take_source(&app.state::<CaptureRuntime>(), &capture_id);
@@ -1425,7 +1439,13 @@ fn poll_lanhu_capture(
                     }
                     Err(error) => {
                         take_source(&app.state::<CaptureRuntime>(), &capture_id);
-                        emit_failure(&app, &capture_id, error);
+                        if is_lanhu_auth_error(&error) {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                            emit_failure(&app, &capture_id, "蓝湖登录已失效或当前账号无权访问该项目，请在弹窗中登录蓝湖后重试");
+                        } else {
+                            emit_failure(&app, &capture_id, error);
+                        }
                         return;
                     }
                 }
@@ -1460,6 +1480,22 @@ fn is_retryable_lanhu_error(error: &str) -> bool {
         || lower.contains("json")
 }
 
+fn is_lanhu_auth_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("not authorized")
+        || lower.contains("unauthorized")
+        || lower.contains("未登录")
+        || lower.contains("登录")
+}
+
+fn is_lanhu_permission_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("you don't have the permission")
+        || lower.contains("permission to access this project")
+        || lower.contains("没有权限访问该项目")
+        || lower.contains("无权限访问该项目")
+}
+
 fn is_rate_limited_lanhu_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("418") || lower.contains("teapot")
@@ -1479,6 +1515,26 @@ async fn fetch_lanhu_project(
     let mut raw_metadata = vec![response.clone()];
     let mut project = project_from_response(&response, route, source_url, None)?;
 
+    // Lanhu's project endpoint can omit the newest sector when `position=1`
+    // is used. Fetch the complementary unfiltered list and merge pages by ID.
+    if route.image_id.is_none() && !route.single_page {
+        for position in [None, Some("0")] {
+            if let Ok(all_response) = request_lanhu_json(
+                &client,
+                project_images_url(route, position)?,
+            ).await {
+                if let Ok(all_project) = project_from_response(&all_response, route, source_url, None) {
+                    raw_metadata.push(all_response);
+                    for design in all_project.designs {
+                        if !project.designs.iter().any(|current| current.id == design.id) {
+                            project.designs.push(design);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // The project page hierarchy is returned by a separate endpoint. Keep it
     // with the capture metadata so the sidebar can reproduce Lanhu's folders.
     if let Some(project_id) = route.project_id.as_deref().filter(|_| !route.single_page) {
@@ -1486,8 +1542,18 @@ async fn fetch_lanhu_project(
             "https://lanhuapp.com/api/project/project_sectors",
             [("project_id", project_id)],
         ).map_err(|error| format!("蓝湖分组接口地址无效：{error}"))?;
-        if let Ok(sectors) = request_lanhu_json(&client, sectors_url).await {
-            raw_metadata.push(sectors);
+        match request_lanhu_json(&client, sectors_url).await {
+            Ok(sectors) => raw_metadata.push(sectors),
+            Err(error) if is_lanhu_permission_error(&error) || is_lanhu_auth_error(&error) => {
+                // The project image list can still be readable while the
+                // sidebar hierarchy is forbidden. Do not turn that partial
+                // response into a successful capture.
+                return Err(error);
+            }
+            Err(_) => {
+                // Keep the page capture usable when the optional hierarchy
+                // endpoint is temporarily unavailable for another reason.
+            }
         }
     }
 
@@ -1505,7 +1571,8 @@ async fn fetch_lanhu_project(
         let mut pages_route = route.clone();
         pages_route.image_id = None;
         pages_route.child = None;
-        if let Ok(response) = request_lanhu_json(&client, api_url(&pages_route)?).await {
+        match request_lanhu_json(&client, api_url(&pages_route)?).await {
+            Ok(response) => {
             raw_metadata.push(response.clone());
             if let Ok(pages_project) = project_from_response(&response, &pages_route, source_url, None) {
             let selected_id = route.image_id.as_deref().unwrap_or_default();
@@ -1520,6 +1587,11 @@ async fn fetch_lanhu_project(
             }
             project.designs = designs;
             }
+            }
+            Err(error) if is_lanhu_permission_error(&error) || is_lanhu_auth_error(&error) => {
+                return Err(error);
+            }
+            Err(_) => {}
         }
     }
 
@@ -2479,6 +2551,177 @@ fn codex_mcp_status() -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn clear_all_local_data(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, CaptureRuntime>,
+) -> Result<(), String> {
+    for window in app.webview_windows().into_values() {
+        window
+            .clear_all_browsing_data()
+            .map_err(|error| format!("无法清除应用 WebView 网站数据：{error}"))?;
+    }
+    clear_all_local_data_impl(app, runtime).await
+}
+
+#[tauri::command]
+fn codex_skill_path() -> Result<String, String> {
+    let home = dirs::home_dir().ok_or_else(|| "无法确定用户目录".to_string())?;
+    let candidates = [
+        home.join("plugins/designbridge/skills/designbridge/SKILL.md"),
+        home.join(".codex/plugins/cache/personal/designbridge/0.1.0/skills/designbridge/SKILL.md"),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+        .ok_or_else(|| "找不到已安装的 DesignBridge Skill".to_string())
+}
+
+#[tauri::command]
+fn open_codex_skill(target: String) -> Result<(), String> {
+    open_path_with_system(PathBuf::from(codex_skill_path()?), target)
+}
+
+fn open_path_with_system(skill_path: PathBuf, target: String) -> Result<(), String> {
+    let path = if target == "folder" {
+        skill_path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "无法确定 Skill 所在目录".to_string())?
+    } else {
+        skill_path
+    };
+    let mut command = if cfg!(target_os = "macos") && target == "code" {
+        let mut command = Command::new("open");
+        command.arg("-a").arg("Visual Studio Code").arg(&path);
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg(&path);
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = Command::new("explorer");
+        command.arg(&path);
+        command
+    } else {
+        let mut command = Command::new("xdg-open");
+        command.arg(&path);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开路径：{error}"))
+}
+
+#[tauri::command]
+fn open_local_path(path: String) -> Result<(), String> {
+    open_path_with_system(PathBuf::from(path), "local".to_string())
+}
+
+#[tauri::command]
+fn read_skill_file(path: String) -> Result<String, String> { std::fs::read_to_string(path).map_err(|e| e.to_string()) }
+
+#[tauri::command]
+fn write_skill_file(path: String, content: String) -> Result<(), String> { std::fs::write(path, content).map_err(|e| e.to_string()) }
+
+#[tauri::command]
+fn configure_project_skill(project_path: String, enabled: bool) -> Result<(), String> {
+    let project = PathBuf::from(project_path.trim());
+    if !project.is_dir() {
+        return Err("开发项目目录不存在，或不是目录".to_string());
+    }
+    let destination = project.join(".agents/skills/designbridge/SKILL.md");
+    if enabled {
+        let source = PathBuf::from(codex_skill_path()?);
+        let parent = destination.parent().ok_or_else(|| "无法确定 Skill 目标目录".to_string())?;
+        std::fs::create_dir_all(parent).map_err(|error| format!("无法创建 Skill 目录：{error}"))?;
+        std::fs::copy(source, &destination).map_err(|error| format!("无法添加 Skill：{error}"))?;
+    } else if destination.exists() {
+        std::fs::remove_file(&destination).map_err(|error| format!("无法停用 Skill：{error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn create_custom_skill(project_path: String, skill_name: String) -> Result<String, String> {
+    if !skill_name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
+        || skill_name.is_empty()
+    {
+        return Err("Skill 名称只能包含字母、数字、短横线和下划线".to_string());
+    }
+    let project = PathBuf::from(project_path.trim());
+    if !project.is_dir() {
+        return Err("开发项目目录不存在，或不是目录".to_string());
+    }
+    let destination = project
+        .join(".agents")
+        .join("skills")
+        .join(&skill_name)
+        .join("SKILL.md");
+    if destination.exists() {
+        return Err(format!("Skill 名称已存在：{skill_name}"));
+    }
+    let parent = destination.parent().ok_or_else(|| "无法确定 Skill 目录".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("无法创建 Skill 目录：{error}"))?;
+    let content = format!("---\nname: {skill_name}\ndescription: 在这里填写 Skill 的用途\n---\n\n# {skill_name}\n\n请在这里编写 Skill 的使用说明。\n");
+    std::fs::write(&destination, content).map_err(|error| format!("无法创建 Skill 文件：{error}"))?;
+    Ok(destination.to_string_lossy().into_owned())
+}
+
+#[derive(Serialize)]
+struct ProjectSkill { name: String, path: String, enabled: bool }
+
+#[tauri::command]
+fn list_project_skills(project_path: String) -> Result<Vec<ProjectSkill>, String> {
+    let root = PathBuf::from(project_path.trim()).join(".agents/skills");
+    if !root.is_dir() { return Ok(Vec::new()); }
+    let mut result = Vec::new();
+    for entry in std::fs::read_dir(root).map_err(|e| e.to_string())?.flatten() {
+        let dir = entry.path();
+        let file = dir.join("SKILL.md");
+        let disabled_file = dir.join("SKILL.md.disabled");
+        if file.is_file() || disabled_file.is_file() {
+            let active_file = if file.is_file() { file } else { disabled_file };
+            result.push(ProjectSkill { name: entry.file_name().to_string_lossy().into_owned(), path: active_file.to_string_lossy().into_owned(), enabled: active_file.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") });
+        }
+    }
+    result.sort_by(|a,b| a.name.cmp(&b.name)); Ok(result)
+}
+
+#[tauri::command]
+fn current_project_path() -> Result<String, String> {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "无法确定当前项目目录".to_string())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn set_project_skill_enabled(project_path: String, skill_name: String, enabled: bool) -> Result<(), String> {
+    let dir = PathBuf::from(project_path.trim()).join(".agents/skills").join(skill_name);
+    let active = dir.join("SKILL.md");
+    let disabled = dir.join("SKILL.md.disabled");
+    let legacy_marker = dir.join(".disabled");
+    if legacy_marker.exists() { let _ = std::fs::remove_file(legacy_marker); }
+    if enabled {
+        if disabled.is_file() { std::fs::rename(disabled, active).map_err(|e| e.to_string())?; }
+    } else if active.is_file() {
+        std::fs::rename(active, disabled).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_project_skill(project_path: String, skill_name: String) -> Result<(), String> {
+    let dir = PathBuf::from(project_path.trim()).join(".agents/skills").join(skill_name);
+    if dir.is_dir() { std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?; } Ok(())
+}
+
+#[tauri::command]
 fn install_codex_plugin(app: tauri::AppHandle) -> Result<String, String> {
     let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -2553,10 +2796,22 @@ pub fn run() {
             delete_saved_designs,
             clear_saved_design_cache,
             clear_all_saved_pages,
+            clear_all_local_data,
             install_browser_extension,
             browser_extension_status,
             open_browser_extension_manager,
             codex_mcp_status,
+            codex_skill_path,
+            open_codex_skill,
+            open_local_path,
+            read_skill_file,
+            write_skill_file,
+            configure_project_skill,
+            create_custom_skill,
+            list_project_skills,
+            current_project_path,
+            set_project_skill_enabled,
+            delete_project_skill,
             install_codex_plugin
         ])
         .run(tauri::generate_context!())
