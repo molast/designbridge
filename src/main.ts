@@ -3020,7 +3020,12 @@ function renderDesignOverview(capture: CaptureResult, force = false) {
   designOverview.innerHTML = designs.map((design) => `
     <button class="design-overview-item" type="button" data-overview-design-id="${escapeHtml(design.id)}" data-overview-design-name="${escapeHtml(design.name)}" title="${escapeHtml(design.name)}">
       <span class="design-overview-label">${escapeHtml(design.name)}</span>
-      <span class="design-overview-preview"><img src="${escapeHtml(design.remoteUrl)}" alt="" loading="lazy" draggable="false" /></span>
+      ${(() => {
+        const previewSource = designThumbnailSource(design) || design.remoteUrl;
+        return previewSource
+          ? `<span class="design-overview-preview"><img src="${escapeHtml(previewSource)}" alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false" /></span>`
+          : `<span class="design-overview-preview"></span>`;
+      })()}
     </button>`).join("");
   applyCanvasZoom();
   designOverview.scrollTop = previousTop;
