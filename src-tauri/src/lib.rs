@@ -970,20 +970,6 @@ fn poll_lanhu_capture(
                         let _ = app.emit("capture-complete", capture);
                         return;
                     }
-                    // Permission responses can use HTTP 418 too. Classify the
-                    // preserved Lanhu body before the generic retry branch.
-                    Err(error) if is_lanhu_permission_error(&error) => {
-                        take_source(&app.state::<CaptureRuntime>(), &capture_id);
-                        emit_failure(&app, &capture_id, "当前账号无权访问该项目，请联系蓝湖管理员分配协作席位后重试");
-                        return;
-                    }
-                    Err(error) if is_lanhu_auth_error(&error) => {
-                        take_source(&app.state::<CaptureRuntime>(), &capture_id);
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                        emit_failure(&app, &capture_id, "蓝湖登录已失效或当前账号无权访问该项目，请在弹窗中登录蓝湖后重试");
-                        return;
-                    }
                     Err(error) if is_retryable_lanhu_error(&error) => {
                         if is_rate_limited_lanhu_error(&error) && attempt >= 5 {
                             take_source(&app.state::<CaptureRuntime>(), &capture_id);
@@ -1004,13 +990,7 @@ fn poll_lanhu_capture(
                     }
                     Err(error) => {
                         take_source(&app.state::<CaptureRuntime>(), &capture_id);
-                        if is_lanhu_auth_error(&error) {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                            emit_failure(&app, &capture_id, "蓝湖登录已失效或当前账号无权访问该项目，请在弹窗中登录蓝湖后重试");
-                        } else {
-                            emit_failure(&app, &capture_id, error);
-                        }
+                        emit_failure(&app, &capture_id, error);
                         return;
                     }
                 }
@@ -1043,22 +1023,6 @@ fn is_retryable_lanhu_error(error: &str) -> bool {
         || lower.contains("teapot")
         || lower.contains("暂未返回")
         || lower.contains("json")
-}
-
-fn is_lanhu_auth_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("not authorized")
-        || lower.contains("unauthorized")
-        || lower.contains("未登录")
-        || lower.contains("登录")
-}
-
-fn is_lanhu_permission_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("you don't have the permission")
-        || lower.contains("permission to access this project")
-        || lower.contains("没有权限访问该项目")
-        || lower.contains("无权限访问该项目")
 }
 
 fn is_rate_limited_lanhu_error(error: &str) -> bool {
@@ -1109,12 +1073,6 @@ async fn fetch_lanhu_project(
         ).map_err(|error| format!("蓝湖分组接口地址无效：{error}"))?;
         match request_lanhu_json(&client, sectors_url).await {
             Ok(sectors) => raw_metadata.push(sectors),
-            Err(error) if is_lanhu_permission_error(&error) || is_lanhu_auth_error(&error) => {
-                // The project image list can still be readable while the
-                // sidebar hierarchy is forbidden. Do not turn that partial
-                // response into a successful capture.
-                return Err(error);
-            }
             Err(_) => {
                 // Keep the page capture usable when the optional hierarchy
                 // endpoint is temporarily unavailable for another reason.
@@ -1152,9 +1110,6 @@ async fn fetch_lanhu_project(
             }
             project.designs = designs;
             }
-            }
-            Err(error) if is_lanhu_permission_error(&error) || is_lanhu_auth_error(&error) => {
-                return Err(error);
             }
             Err(_) => {}
         }

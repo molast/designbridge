@@ -67,20 +67,14 @@ pub(crate) async fn request_lanhu_json(
             .await
             .map_err(|error| format!("读取蓝湖接口响应失败：{error}"))?;
         if status.as_u16() == 418 && attempt < 2 {
-            // Keep retrying rate-limited responses, but retain the response
-            // body when the final attempt is reached. Lanhu uses HTTP 418
-            // for both throttling and project-permission failures.
             tokio::time::sleep(Duration::from_millis(700 * (attempt + 1))).await;
             continue;
         }
         if !status.is_success() {
-            return Err(lanhu_http_error(status, &body));
+            return Err(format!("蓝湖接口返回 HTTP {status}"));
         }
         let value = serde_json::from_str::<serde_json::Value>(&body)
             .map_err(|_| "蓝湖接口返回的不是 JSON，可能尚未完成登录".to_string())?;
-        if let Some(message) = find_permission_message(&value) {
-            return Err(message);
-        }
         if let Some(code) = value.get("code") {
             let success = code
                 .as_str()
@@ -99,49 +93,6 @@ pub(crate) async fn request_lanhu_json(
         return Ok(value);
     }
     unreachable!("蓝湖接口请求重试循环未返回")
-}
-
-fn find_permission_message(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(text) => {
-            let lower = text.to_ascii_lowercase();
-            (lower.contains("you don't have the permission")
-                || lower.contains("permission to access this project")
-                || text.contains("无权限访问该项目")
-                || text.contains("没有权限访问该项目"))
-                .then(|| text.trim().to_string())
-        }
-        serde_json::Value::Array(items) => items.iter().find_map(find_permission_message),
-        serde_json::Value::Object(object) => object.values().find_map(find_permission_message),
-        _ => None,
-    }
-}
-
-fn lanhu_http_error(status: reqwest::StatusCode, body: &str) -> String {
-    let trimmed = body.trim();
-    if !trimmed.is_empty() {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            if let Some(message) = value
-                .get("msg")
-                .or_else(|| value.get("message"))
-                .or_else(|| value.get("error"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|message| !message.is_empty())
-            {
-                return message.to_string();
-            }
-            if let Some(message) = value.as_str().map(str::trim).filter(|message| !message.is_empty()) {
-                return message.to_string();
-            }
-        }
-        // The permission endpoint has also returned plain text. Preserve it
-        // so the caller can distinguish a missing seat from an expired login.
-        if !trimmed.starts_with('<') {
-            return trimmed.to_string();
-        }
-    }
-    format!("蓝湖接口返回 HTTP {status}")
 }
 
 pub(crate) fn response_data(value: &serde_json::Value) -> &serde_json::Value {

@@ -308,17 +308,6 @@ const deleteCancelButton = document.querySelector<HTMLButtonElement>("#delete-ca
 const deleteConfirmButton = document.querySelector<HTMLButtonElement>("#delete-confirm-button")!;
 const updateIndicator = document.querySelector<HTMLButtonElement>("#update-indicator")!;
 const skillDialog = document.querySelector<HTMLDialogElement>("#skill-dialog")!;
-const permissionDialog = document.querySelector<HTMLDialogElement>("#permission-dialog")!;
-const permissionDialogClose = document.querySelector<HTMLButtonElement>("#permission-dialog-close")!;
-const permissionDialogConfirm = document.querySelector<HTMLButtonElement>("#permission-dialog-confirm")!;
-permissionDialogClose.addEventListener("click", () => permissionDialog.close());
-permissionDialogConfirm.addEventListener("click", () => permissionDialog.close());
-
-function showPermissionDialog(message: string) {
-  const lower = message.toLowerCase();
-  if (!lower.includes("permission") && !message.includes("无权访问该项目") && !message.includes("无协作席位")) return;
-  if (!permissionDialog.open) permissionDialog.show();
-}
 const skillDialogClose = document.querySelector<HTMLButtonElement>("#skill-dialog-close")!;
 const skillDialogPath = document.querySelector<HTMLElement>("#skill-dialog-path")!;
 const skillDialogError = document.querySelector<HTMLElement>("#skill-dialog-error")!;
@@ -1501,7 +1490,6 @@ skillDialogClose.addEventListener("click", () => skillDialog.close());
 function showError(message: string) {
   fieldError.textContent = message;
   fieldError.classList.remove("hidden");
-  showPermissionDialog(message);
 }
 
 function clearError() {
@@ -4212,7 +4200,6 @@ async function initialize() {
 
   await listen<CaptureFailure>("capture-failed", ({ payload }) => {
     if (activeCaptureId && payload.captureId !== activeCaptureId) return;
-    showPermissionDialog(payload.message);
     const attempt = captureAttempts.find(
       (item) => item.captureId === payload.captureId || item.key === activeCaptureKey,
     );
