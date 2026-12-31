@@ -30,3 +30,5 @@ tokio = { version = "1", features = ["fs", "sync", "macros", "rt-multi-thread", 
 url = "2"
 dirs = "6"
 rmcp = { version = "3.2", features = ["transport-io"] }
+toml_edit = "0.25"
+tempfile = "3"

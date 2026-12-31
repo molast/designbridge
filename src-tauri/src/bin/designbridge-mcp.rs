@@ -1049,6 +1049,12 @@ async fn read_design_image(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--configure-codex") {
+        let launcher = args.next().ok_or("缺少 MCP 启动脚本路径")?;
+        designbridge_lib::mcp_config::configure(&launcher)?;
+        return Ok(());
+    }
     let server = DesignBridgeMcp::new(captures_root()?);
     let service = server.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;

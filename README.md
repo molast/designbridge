@@ -86,7 +86,12 @@ open "/Applications/DesignBridge.app"
 
 ## 🔌 安装 Codex 插件
 
-如果要让 Codex 在业务项目中读取 DesignBridge 数据，启动 DesignBridge 客户端后，在顶部点击 **安装 Codex 插件** 即可。客户端会调用 Rust 安装程序，同时安装个人插件，并把 MCP 显式注册到当前用户的 Codex 配置中。
+如果要让 Codex 在业务项目中读取 DesignBridge 数据，启动 DesignBridge 客户端后，在顶部点击 **安装 Codex 插件** 即可。客户端会根据本机环境选择安装方式。
+
+- 已安装 Codex CLI 时，使用原有的插件安装和 MCP 注册流程，需要 Node.js。
+- 未检测到 Codex CLI 时，打包版直接安装 MCP 运行文件并更新 `~/.codex/config.toml` 中的 `[mcp_servers.designbridge]`。设置了 `CODEX_HOME` 时使用该目录。不需要手动复制配置，也不会自动启用 Codex 插件。
+
+**MCP 已配置** 表示已检测到配置和启动文件。Codex 按需启动 MCP，按钮不显示进程运行状态。
 
 这个步骤只需要在 DesignBridge 项目中完成一次，不要在业务项目中执行。安装完成后请完全退出并重新打开 Codex，然后新建一个任务，让插件和 MCP 配置刷新；仅刷新窗口或只新建会话可能不会刷新 MCP 列表。
 
@@ -98,13 +103,13 @@ open "/Applications/DesignBridge.app"
 
 macOS 用户也可以直接双击 `install-plugin.command`，效果相同。
 
-脚本会自动把 DesignBridge 插件安装到当前用户的 Codex 个人插件目录，并注册 DesignBridge MCP。
+备用脚本使用相同的安装逻辑。从源码运行时需要 Rust 和 Cargo 构建 MCP。
 
 插件安装后，DesignBridge 客户端和 Codex 插件会自动联动：客户端负责抓取蓝湖设计稿并复制 `designbridge://` 链接，插件负责让 Codex 读取链接对应的图层、样式、切图和评论。
 
 完全退出并重新打开 Codex 后，可以进行以下确认：
 
-- 在插件列表中看到 `DesignBridge`。
+- 通过 CLI 安装插件后，在插件列表中看到 `DesignBridge`。
 - 在 **设置 → MCP 服务器** 中看到 `designbridge`。
 
 如果以后更新了 DesignBridge 代码或插件规则，再次点击客户端的安装按钮并重启 Codex 即可。

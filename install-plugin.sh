@@ -4,13 +4,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-if ! command -v node >/dev/null 2>&1; then
+if command -v codex >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1; then
   echo "未找到 Node.js，无法安装 DesignBridge Codex 插件。请先运行 ./start.sh 检查开发环境。" >&2
-  exit 1
-fi
-
-if ! command -v codex >/dev/null 2>&1; then
-  echo "未找到 Codex 命令。请先安装 Codex，再重新运行此脚本。" >&2
   exit 1
 fi
 
@@ -43,14 +38,22 @@ if [[ ! -x "$bundled_mcp_binary" ]]; then
   exit 1
 fi
 
-install_output="$(DESIGNBRIDGE_MCP_BINARY="$bundled_mcp_binary" node "$SCRIPT_DIR/scripts/install_personal_plugin.mjs" "$SCRIPT_DIR")"
-printf '%s\n' "$install_output"
-marketplace_name="$(printf '%s\n' "$install_output" | sed -n 's/^MARKETPLACE_NAME=//p')"
-plugin_dir="$(printf '%s\n' "$install_output" | sed -n 's/^PLUGIN_DIR=//p')"
+if command -v codex >/dev/null 2>&1; then
+  install_output="$(DESIGNBRIDGE_MCP_BINARY="$bundled_mcp_binary" node "$SCRIPT_DIR/scripts/install_personal_plugin.mjs" "$SCRIPT_DIR")"
+  printf '%s\n' "$install_output"
+  marketplace_name="$(printf '%s\n' "$install_output" | sed -n 's/^MARKETPLACE_NAME=//p')"
+  plugin_dir="$(printf '%s\n' "$install_output" | sed -n 's/^PLUGIN_DIR=//p')"
 
-if [[ -z "$marketplace_name" || -z "$plugin_dir" ]]; then
-  echo "无法确定个人插件市场或安装目录。" >&2
-  exit 1
+  if [[ -z "$marketplace_name" || -z "$plugin_dir" ]]; then
+    echo "无法确定个人插件市场或安装目录。" >&2
+    exit 1
+  fi
+else
+  plugin_dir="${DESIGNBRIDGE_PLUGIN_HOME:-$HOME}/plugins/designbridge"
+  mkdir -p "$plugin_dir/bin"
+  cp -R "$SCRIPT_DIR/plugins/designbridge/." "$plugin_dir/"
+  cp "$bundled_mcp_binary" "$plugin_dir/bin/designbridge-mcp"
+  chmod +x "$plugin_dir/bin/designbridge-mcp" "$plugin_dir/scripts/mcp.sh"
 fi
 
 # macOS rejects copied ad-hoc Rust binaries whose signature is invalidated by
@@ -63,6 +66,12 @@ plugin_launcher="$plugin_dir/scripts/mcp.sh"
 if [[ ! -x "$plugin_launcher" ]]; then
   echo "DesignBridge MCP 启动脚本不存在或不可执行：$plugin_launcher" >&2
   exit 1
+fi
+
+if ! command -v codex >/dev/null 2>&1; then
+  "$plugin_dir/bin/designbridge-mcp" --configure-codex "$plugin_launcher"
+  echo "未检测到 Codex CLI，已直接配置 MCP，未启用 Codex 插件。请完全退出并重新打开 Codex。"
+  exit 0
 fi
 
 echo "正在将 DesignBridge 安装到 Codex..."

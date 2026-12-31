@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ChevronDown, Download, Folder, Image as ImageIcon, List, ListTree, LoaderCircle, Maximize2, Minimize2, RefreshCw, RotateCcw, Star, type LucideIcon } from "lucide-react";
+import { ArrowLeft, ChevronDown, Download, Folder, Image as ImageIcon, List, ListTree, LoaderCircle, Maximize2, Minimize2, RefreshCw, RotateCcw, Star, type LucideIcon } from "lucide-react";
 import { mountPhotoPreview, showPhotoPreview, type PreviewItem } from "./photo-preview";
 import {
   mountPlatformPicker,
@@ -260,9 +260,9 @@ const statusLogPanel = document.querySelector<HTMLElement>("#status-log-panel")!
 const statusLogList = document.querySelector<HTMLElement>("#status-log-list")!;
 const clearStatusLogButton = document.querySelector<HTMLButtonElement>("#clear-status-log")!;
 const statusLogs: { time: number; label: string; tone: string }[] = [];
-const installPluginButton = document.querySelector<HTMLButtonElement>("#install-plugin-button")!;
 const configureSkillButton = document.querySelector<HTMLButtonElement>("#configure-skill-button")!;
 const clearCacheButton = document.querySelector<HTMLButtonElement>("#clear-cache-button")!;
+const installPluginButton = document.querySelector<HTMLButtonElement>("#install-plugin-button")!;
 const historyCount = document.querySelector<HTMLElement>("#history-count")!;
 const historyList = document.querySelector<HTMLElement>("#history-list")!;
 const pageListPanel = document.querySelector<HTMLElement>("#page-list-panel")!;
@@ -291,6 +291,7 @@ const artboardImage = document.querySelector<HTMLImageElement>("#artboard-image"
 const designOverview = document.querySelector<HTMLElement>("#design-overview")!;
 const canvasActions = document.querySelector<HTMLElement>(".canvas-actions")!;
 const canvasBackButton = document.querySelector<HTMLButtonElement>("#canvas-back")!;
+const overviewDownloadButton = document.querySelector<HTMLButtonElement>("#overview-download")!;
 const sliceOutlines = document.querySelector<HTMLElement>("#slice-outlines")!;
 const commentMarkers = document.querySelector<HTMLElement>("#comment-markers")!;
 const commentPopover = document.querySelector<HTMLElement>("#comment-popover")!;
@@ -368,6 +369,7 @@ const PAGE_VIEW_MODE_STORAGE_KEY = "designbridge.page-view-mode.v1";
 let pageViewMode: "flat" | "grouped" = storedValue(PAGE_VIEW_MODE_STORAGE_KEY) === "flat" ? "flat" : "grouped";
 const expandedPageGroups = new Set<string>();
 const activeGroupDownloads = new Set<string>();
+const cancelledGroupDownloads = new Set<string>();
 const activeDesignDownloads = new Set<string>();
 let pageGroupStateKey: string | null = null;
 let selectedPlatform: TargetPlatform = "android";
@@ -1095,14 +1097,31 @@ function selectDesignPage(designId: string, designName?: string, skipDataFetch =
   renderLayerSelection();
 }
 
+canvasBackButton.innerHTML = iconMarkup(ArrowLeft, "canvas-back-icon");
 canvasBackButton.addEventListener("click", () => {
-  if (!selectedCapture || !selectedDesignId || !activeViewportKey) return;
-  const page = selectedCapture.designs.find((design) => design.id === selectedDesignId);
-  if (!page || activeViewportKey !== pageViewportKey(selectedCapture, page)) return;
-  overviewGroupId = page.groupId || "";
-  renderDesignOverview(selectedCapture, true);
-  canvasTitle.textContent = selectedCapture.projectName;
-  showMcpLinkButton(null);
+  if (!selectedCapture) return;
+  if (selectedDesignId) {
+    const page = selectedCapture.designs.find((design) => design.id === selectedDesignId);
+    if (!page || activeViewportKey !== pageViewportKey(selectedCapture, page)) return;
+    openOverviewFolder(selectedCapture, page.groupId || "");
+    return;
+  }
+  const parentId = lanhuSectors(selectedCapture).find((sector) => sector.id === overviewGroupId)?.parentId;
+  if (parentId) openOverviewFolder(selectedCapture, parentId);
+});
+
+overviewDownloadButton.addEventListener("click", () => {
+  if (!selectedCapture || !overviewGroupId) return;
+  const key = designDownloadKey(selectedCapture.captureId, overviewGroupId);
+  if (activeGroupDownloads.has(key)) {
+    if (cancelledGroupDownloads.has(key)) return;
+    cancelledGroupDownloads.add(key);
+    overviewDownloadButton.disabled = true;
+    overviewDownloadButton.textContent = "正在停止…";
+    setStatus("正在停止目录下载，正在清理未完成页面", "working");
+    return;
+  }
+  void downloadGroup(selectedCapture, overviewGroupId);
 });
 
 function designPageUrl(sourceUrl: string, designId: string): string | null {
@@ -1276,6 +1295,43 @@ function setStatus(label: string, tone: "idle" | "working" | "success" | "error"
   renderStatusLogs();
 }
 
+function renderCodexMcpStatus(available: boolean) {
+  installPluginButton.disabled = available;
+  installPluginButton.textContent = available ? "MCP 已配置" : "安装 Codex 插件";
+  installPluginButton.classList.toggle("is-ready", available);
+  installPluginButton.title = available ? "已检测到 MCP 配置与启动文件，由 Codex 按需启动" : "安装 DesignBridge 插件并配置 MCP，未安装 Codex CLI 时仅配置 MCP";
+}
+
+async function refreshCodexMcpStatus() {
+  try {
+    renderCodexMcpStatus(await invoke<boolean>("codex_mcp_status"));
+  } catch (error) {
+    console.warn("MCP 状态检测失败", error);
+    renderCodexMcpStatus(false);
+  }
+}
+
+async function installCodexPlugin() {
+  installPluginButton.disabled = true;
+  installPluginButton.textContent = "正在安装…";
+  setStatus("正在安装 Codex 插件", "working");
+  clearError();
+  try {
+    const output = await invoke<string>("install_codex_plugin");
+    if (!await invoke<boolean>("codex_mcp_status")) {
+      throw new Error("未检测到有效的 DesignBridge MCP 配置或启动文件，请检查 Codex 配置目录。");
+    }
+    renderCodexMcpStatus(true);
+    setStatus(output.trim().split("\n").pop() || "MCP 已配置，请重启 Codex", "success");
+  } catch (error) {
+    installPluginButton.textContent = "安装失败，重试";
+    setStatus("插件安装失败", "error");
+    showError(String(error));
+  } finally {
+    if (!installPluginButton.classList.contains("is-ready")) installPluginButton.disabled = false;
+  }
+}
+
 function renderStatusLogs() {
   statusLogList.innerHTML = statusLogs.map((entry) => `
     <div class="status-log-entry is-${escapeHtml(entry.tone)}">
@@ -1327,45 +1383,6 @@ clearStatusLogButton.addEventListener("click", (event) => {
   renderStatusLogs();
 });
 
-function renderCodexMcpStatus(available: boolean) {
-  installPluginButton.disabled = available;
-  installPluginButton.textContent = available ? "MCP 服务可用" : "安装 Codex 插件";
-  installPluginButton.classList.toggle("is-ready", available);
-  installPluginButton.title = available
-    ? "DesignBridge MCP 已注册并可由 Codex 启动"
-    : "安装 DesignBridge Codex 插件和 MCP 服务";
-}
-
-async function refreshCodexMcpStatus() {
-  try {
-    renderCodexMcpStatus(await invoke<boolean>("codex_mcp_status"));
-  } catch (error) {
-    console.warn("Codex MCP 状态检测失败", error);
-    renderCodexMcpStatus(false);
-  }
-}
-
-async function installCodexPlugin() {
-  installPluginButton.disabled = true;
-  installPluginButton.textContent = "正在安装…";
-  setStatus("正在安装 Codex 插件", "working");
-  clearError();
-
-  try {
-    await invoke<string>("install_codex_plugin");
-    await refreshCodexMcpStatus();
-    setStatus("安装完成，请完全退出并重新打开 Codex，然后新建任务", "success");
-  } catch (error) {
-    installPluginButton.textContent = "安装失败，重试";
-    setStatus("插件安装失败", "error");
-    showError(String(error));
-  } finally {
-    if (!installPluginButton.classList.contains("is-ready")) {
-      installPluginButton.disabled = false;
-    }
-  }
-}
-
 let codexSkillPath: string | null = null;
 
 async function openCodexSkill(target: "file" | "folder") {
@@ -1392,7 +1409,7 @@ async function showSkillDialog() {
     skillDialogPath.textContent = codexSkillPath;
   } catch (error) {
     codexSkillPath = null;
-    skillDialogPath.textContent = "尚未安装 Codex 插件，请先点击“安装 Codex 插件”。";
+    skillDialogPath.textContent = "Codex Skill 尚未安装。蓝湖抓取功能不受影响。";
     skillDialogError.textContent = String(error);
     skillDialogError.classList.remove("hidden");
   }
@@ -1547,9 +1564,10 @@ function failCaptureAttempt(key: string, message: string) {
 }
 
 function setCapturing(capturing: boolean) {
-  captureButton.disabled = capturing || !urlInput.value.trim();
-  captureButton.textContent = capturing ? "抓取中…" : "开始抓取";
-  cancelButton.classList.toggle("hidden", !capturing);
+  captureButton.disabled = !capturing && !urlInput.value.trim();
+  captureButton.textContent = capturing ? "停止抓取" : "开始抓取";
+  captureButton.classList.toggle("is-capturing", capturing);
+  cancelButton.classList.add("hidden");
   urlInput.disabled = capturing;
   clearCacheButton.disabled = capturing;
   showMcpRefreshState(capturing && activeCaptureKey === activeCurrentPageRefreshKey);
@@ -1665,28 +1683,29 @@ function hydrateDesignGroups(capture: CaptureResult) {
   }
 }
 
-function lanhuSectors(capture: CaptureResult): Array<{ id: string; name: string; count: number }> {
-  const imageGroups = new Map<string, number>();
-  return (capture.rawMetadata || []).flatMap((raw) => {
+function lanhuSectors(capture: CaptureResult): Array<{ id: string; name: string; count: number; parentId: string }> {
+  const sectors = (capture.rawMetadata || []).flatMap((raw) => {
     if (!raw || typeof raw !== "object") return [];
     const data = (raw as { data?: unknown }).data;
     if (!data || typeof data !== "object") return [];
-    const images = (data as { images?: unknown }).images;
-    if (Array.isArray(images)) for (const image of images) {
-      if (!image || typeof image !== "object") continue;
-      const item = image as { id?: unknown; group?: unknown };
-      if (typeof item.id === "string") imageGroups.set(item.id, 1 + (Array.isArray(item.group) ? item.group.length : 0));
-    }
     const sectors = (data as { sectors?: unknown }).sectors;
     if (!Array.isArray(sectors)) return [];
     return sectors.flatMap((sector) => {
       if (!sector || typeof sector !== "object") return [];
-      const item = sector as { id?: unknown; name?: unknown; images?: unknown };
+      const item = sector as { id?: unknown; name?: unknown; images?: unknown; parent_id?: unknown; parentId?: unknown };
       return typeof item.id === "string" && typeof item.name === "string"
-        ? [{ id: item.id, name: item.name, count: imageGroups.get(item.id) || (Array.isArray(item.images) ? item.images.length : 0) }]
+        ? [{ id: item.id, name: item.name, parentId: typeof item.parent_id === "string" ? item.parent_id : typeof item.parentId === "string" ? item.parentId : "", count: Array.isArray(item.images) ? item.images.length : 0 }]
         : [];
     });
   });
+  const directPageCounts = new Map(sectors.map((sector) => [sector.id, sector.count]));
+  for (const sector of sectors) {
+    // A folder occupies one slot in its parent. Its own count consists of
+    // direct pages plus its immediate child folders.
+    const childFolderCount = sectors.filter((candidate) => candidate.parentId === sector.id).length;
+    sector.count = (directPageCounts.get(sector.id) || 0) + childFolderCount;
+  }
+  return sectors;
 }
 
 function findParentCaptureForPage(capture: CaptureResult): CaptureResult | null {
@@ -1924,6 +1943,36 @@ function renderPageList(capture: CaptureResult | null) {
     for (const groupId of savedGroups) expandedPageGroups.add(groupId);
     pageGroupStateKey = stateKey;
   }
+  if (sectors.length) {
+    let nestedIndex = 0;
+    const renderSector = (sector: (typeof sectors)[number], depth: number): string => {
+      const group = groupedDesigns.get(sector.id) || [];
+      const expanded = expandedPageGroups.has(sector.id);
+      const children = sectors.filter((candidate) => candidate.parentId === sector.id);
+      const directDownloadedCount = group.filter((design) => capture && pageDownloadComplete(savedPage(capture, design))).length;
+      const childComplete = (child: (typeof sectors)[number]): boolean => {
+        const childPages = groupedDesigns.get(child.id) || [];
+        const childChildren = sectors.filter((candidate) => candidate.parentId === child.id);
+        return childPages.every((design) => capture && pageDownloadComplete(savedPage(capture, design)))
+          && childChildren.every(childComplete)
+          && (childPages.length > 0 || childChildren.length > 0);
+      };
+      const downloadedCount = directDownloadedCount + children.filter(childComplete).length;
+      const downloading = activeGroupDownloads.has(designDownloadKey(stateKey, sector.id));
+      const downloadAction = downloadedCount < group.length
+        ? `<button class="page-list-group-download${downloading ? " is-loading" : ""}" type="button" data-download-group-id="${escapeHtml(sector.id)}" aria-label="下载分组内所有页面" title="下载分组内所有页面">${iconMarkup(downloading ? LoaderCircle : Download, "page-list-group-download-icon")}</button>`
+        : "";
+      const rows = expanded ? renderPageRows(capture, group, nestedIndex, depth + 1) : "";
+      if (expanded) nestedIndex += group.length;
+      return `<div class="page-list-group-label${expanded ? "" : " is-collapsed"}" style="padding-left:${8 + depth * 22}px" data-toggle-page-group="${escapeHtml(sector.id)}" role="button" tabindex="0" aria-expanded="${String(expanded)}">
+        <span class="page-list-group-main">${iconMarkup(ChevronDown, "page-list-group-chevron")}${iconMarkup(Folder, "page-list-group-icon")}<span>${escapeHtml(sector.name)}</span></span>
+        <span class="page-list-group-meta"><span class="page-list-group-count" title="总页面 / 已下载页面"><span class="page-list-group-total">${sector.count}</span><span class="page-list-group-separator"> / </span><span class="page-list-group-downloaded">${downloadedCount}</span></span>${downloadAction}</span>
+      </div>${expanded ? children.map((child) => renderSector(child, depth + 1)).join("") + rows : ""}`;
+    };
+    const roots = sectors.filter((sector) => !sector.parentId);
+    pageList.innerHTML = roots.map((sector) => renderSector(sector, 0)).join("");
+    return;
+  }
   let pageIndex = 0;
   pageList.innerHTML = [...groupedDesigns.entries()].map(([groupId, group]) => {
     const root = groupId ? group.find((design) => design.id === groupId) : null;
@@ -1931,7 +1980,7 @@ function renderPageList(capture: CaptureResult | null) {
     const title = sectorName || root?.name || (groupId ? `分组 ${groupId.slice(0, 8)}` : "未分组");
     const expanded = expandedPageGroups.has(groupId);
     const collapsed = !expanded;
-    const members = query ? allDesigns.filter((item) => (item.groupId || "") === groupId) : group;
+    const members = group;
     const downloadedCount = members.filter((design) => capture && pageDownloadComplete(savedPage(capture, design))).length;
     const totalCount = sectors.find((sector) => sector.id === groupId)?.count ?? group.length;
     const rows = collapsed ? "" : renderPageRows(capture, group, pageIndex);
@@ -1947,7 +1996,7 @@ function renderPageList(capture: CaptureResult | null) {
   }).join("");
 }
 
-function renderPageRows(capture: CaptureResult | null, designs: CapturedDesign[], startIndex: number): string {
+function renderPageRows(capture: CaptureResult | null, designs: CapturedDesign[], startIndex: number, indentDepth = 0): string {
   return designs.map((design, offset) => {
     const index = startIndex + offset;
     const downloading = capture && activeGroupDownloads.has(designDownloadKey(capture.captureId, design.groupId || "")) && !pageDownloadComplete(savedPage(capture, design));
@@ -1957,7 +2006,7 @@ function renderPageRows(capture: CaptureResult | null, designs: CapturedDesign[]
     const loading = downloading || individuallyDownloading;
     const retrying = Boolean(design.error);
     return `
-    <div class="page-list-row">
+    <div class="page-list-row" style="padding-left:${indentDepth * 22}px">
       <button class="page-list-item${capture && isSelectedPage(capture, design.id) && isDesignDownloaded(design) ? " is-active" : ""}"
         type="button" role="tab" aria-selected="${capture ? isSelectedPage(capture, design.id) && isDesignDownloaded(design) : false}"
         data-select-design-id="${escapeHtml(design.id)}" data-select-design-name="${escapeHtml(design.name)}" title="${escapeHtml(design.name)}">
@@ -2109,6 +2158,7 @@ function resetCanvas() {
   showZoomPresets(false);
   canvasActions.classList.add("hidden");
   canvasBackButton.classList.add("hidden");
+  overviewDownloadButton.classList.add("hidden");
   designOverview.classList.add("hidden");
   designOverview.replaceChildren();
   artboardWrap.classList.add("hidden");
@@ -2173,38 +2223,78 @@ function reconcileGroupDownloadStatus() {
 async function downloadGroup(capture: CaptureResult, groupId: string) {
   const key = designDownloadKey(capture.captureId, groupId);
   if (activeGroupDownloads.has(key)) return;
-  const group = capture.designs.filter((design) => (design.groupId || "") === groupId);
+  const group = designsInGroupTree(capture, groupId);
   const pending = group.filter((design) => !pageDownloadComplete(savedPage(capture, design)));
   const visible = () => selectedCapture?.captureId === capture.captureId && overviewGroupId === groupId;
   const exists = () => history.some((item) => item.captureId === capture.captureId);
   const task: GroupDownloadStatus = { key, captureId: capture.captureId, groupId, firstError: "", skipped: 0 };
   activeGroupDownloads.add(key);
+  cancelledGroupDownloads.delete(key);
   try {
     renderPageList(capture);
+    if (visible()) renderDesignOverview(capture);
     for (const [index, design] of pending.entries()) {
+      if (cancelledGroupDownloads.has(key)) break;
       if (!exists()) return;
       if (index === 0 || statusDownload === task) {
         setStatus(`正在下载页面和切图 ${index + 1}/${pending.length}`, "working", task);
       }
       try {
+        const designKey = designDownloadKey(capture.captureId, design.id);
+        activeDesignDownloads.add(designKey);
+        if (visible()) renderDesignOverview(capture);
         const url = designPageUrl(capture.sourceUrl, design.id);
         if (!url) throw new Error("无法生成单页链接");
         const page = await invoke<CaptureResult>("download_group_page", { url });
+        if (cancelledGroupDownloads.has(key)) {
+          await invoke("delete_saved_capture", { captureId: page.captureId }).catch(() => undefined);
+          history = history.filter((item) => item.captureId !== page.captureId);
+          break;
+        }
         if (!exists()) return;
         history = dedupeHistory([page, ...history]);
         task.skipped += skippedSliceCount(page.slices);
         if (!pageDownloadComplete(page)) throw new Error(page.designs[0]?.error || "切图未下载完整");
       } catch (error) {
         task.firstError ||= `${design.name}：${String(error)}`;
+      } finally {
+        activeDesignDownloads.delete(designDownloadKey(capture.captureId, design.id));
       }
-      if (selectedCapture?.captureId === capture.captureId) renderPageList(selectedCapture);
+      if (selectedCapture?.captureId === capture.captureId) {
+        renderPageList(selectedCapture);
+        if (visible()) renderDesignOverview(selectedCapture);
+      }
     }
   } finally {
+    const cancelled = cancelledGroupDownloads.has(key);
     activeGroupDownloads.delete(key);
+    cancelledGroupDownloads.delete(key);
+    if (selectedCapture?.captureId === capture.captureId && overviewGroupId === groupId) {
+      overviewDownloadButton.disabled = false;
+      overviewDownloadButton.textContent = "下载目录";
+      overviewDownloadButton.setAttribute("aria-label", "下载当前目录");
+    }
     reconcileGroupDownloadStatus();
+    if (cancelled) setStatus("目录下载已停止，未完成页面已清理", "success");
     if (selectedCapture?.captureId === capture.captureId) renderPageList(selectedCapture);
   }
   if (visible() && selectedCapture) renderDesignOverview(selectedCapture);
+}
+
+function designsInGroupTree(capture: CaptureResult, groupId: string): CapturedDesign[] {
+  const ids = new Set([groupId]);
+  let changed = true;
+  const sectors = lanhuSectors(capture);
+  while (changed) {
+    changed = false;
+    for (const sector of sectors) {
+      if (sector.parentId && ids.has(sector.parentId) && !ids.has(sector.id)) {
+        ids.add(sector.id);
+        changed = true;
+      }
+    }
+  }
+  return displayedHistoryDesigns(capture).filter((design) => ids.has(design.groupId || ""));
 }
 
 pageList.addEventListener("click", (event) => {
@@ -2215,7 +2305,7 @@ pageList.addEventListener("click", (event) => {
     if (!selectedDesignId) {
       overviewGroupId = groupId;
       pendingDesignSelection = null;
-      resetCanvas();
+      renderDesignOverview(selectedCapture);
     }
     void downloadGroup(selectedCapture, groupId);
     return;
@@ -2224,9 +2314,9 @@ pageList.addEventListener("click", (event) => {
   if (groupTarget && selectedCapture) {
     const groupId = groupTarget.dataset.togglePageGroup || "";
     const switchingPreview = !selectedDesignId && overviewGroupId !== groupId;
-    const expand = switchingPreview || !expandedPageGroups.has(groupId);
-    expandedPageGroups.clear();
+    const expand = !expandedPageGroups.has(groupId);
     if (expand) expandedPageGroups.add(groupId);
+    else expandedPageGroups.delete(groupId);
     persistExpandedPageGroups(selectedCapture);
     renderPageList(selectedCapture);
 
@@ -2995,44 +3085,88 @@ function renderCapture(capture: CaptureResult) {
   }
 }
 
-function renderDesignOverview(capture: CaptureResult, force = false) {
-  const selectedGroupDesigns = capture.designs.filter((design) =>
-    (design.groupId || "") === overviewGroupId,
-  );
-  const overview = !isSinglePageSource(capture.sourceUrl)
-    && overviewGroupId !== null
-    && selectedGroupDesigns.length > 0
-    && (force || selectedGroupDesigns.every((design) => isDesignDownloaded(design)));
-  if (!overview) {
-    if (!selectedDesignId) resetCanvas();
-    return;
+function openOverviewFolder(capture: CaptureResult, groupId: string) {
+  const parents = new Map(lanhuSectors(capture).map((sector) => [sector.id, sector.parentId]));
+  const path = new Set<string>();
+  let id = groupId;
+  while (!path.has(id)) {
+    path.add(id);
+    expandedPageGroups.add(id);
+    const parent = parents.get(id);
+    if (!parent) break;
+    id = parent;
   }
+  pageGroupCollapsed = false;
+  persistExpandedPageGroups(capture);
+  overviewGroupId = groupId;
+  renderDesignOverview(capture);
+  pageList.querySelector<HTMLElement>(`[data-toggle-page-group="${CSS.escape(groupId)}"]`)
+    ?.scrollIntoView({ block: "nearest" });
+}
+
+function renderDesignOverview(capture: CaptureResult) {
+  if (isSinglePageSource(capture.sourceUrl) || overviewGroupId === null) return;
+  const sectors = lanhuSectors(capture);
+  const current = sectors.find((sector) => sector.id === overviewGroupId);
+  const folders = current ? sectors.filter((sector) => sector.parentId === current.id) : [];
+  const designs = displayedHistoryDesigns(capture).filter((design) => (design.groupId || "") === overviewGroupId);
   const scrollTop = designOverview.scrollTop;
   resetCanvas();
   renderPageList(capture);
   designOverview.classList.remove("hidden");
   canvasActions.classList.remove("hidden");
-  canvasTitle.textContent = capture.projectName;
+  canvasTitle.textContent = current?.name || capture.projectName;
+  canvasBackButton.classList.toggle("hidden", !current?.parentId);
+  const overviewKey = designDownloadKey(capture.captureId, overviewGroupId);
+  const overviewDownloading = activeGroupDownloads.has(overviewKey);
+  overviewDownloadButton.classList.remove("hidden");
+  overviewDownloadButton.disabled = overviewDownloading && cancelledGroupDownloads.has(overviewKey);
+  overviewDownloadButton.textContent = overviewDownloading ? "停止下载" : "下载目录";
+  overviewDownloadButton.setAttribute("aria-label", overviewDownloading ? "停止下载当前目录" : "下载当前目录");
   const key = JSON.stringify([capture.captureId, overviewGroupId]);
   const previousTop = designOverview.dataset.group === key ? scrollTop : 0;
   designOverview.dataset.group = key;
-  const designs = displayedHistoryDesigns(capture).filter((design) => (design.groupId || "") === overviewGroupId);
-  designOverview.innerHTML = designs.map((design) => `
+  const folderCards = folders.map((folder) => `
+    <button class="design-overview-item" type="button" data-overview-folder-id="${escapeHtml(folder.id)}"
+      title="双击打开 ${escapeHtml(folder.name)}">
+      <span class="design-overview-label">${escapeHtml(folder.name)}</span>
+      <span class="design-overview-preview overview-folder">
+        ${iconMarkup(Folder, "overview-folder-icon")}
+        <span>${folder.count} 项</span>
+      </span>
+    </button>`).join("");
+  const pageCards = designs.map((design) => `
     <button class="design-overview-item" type="button" data-overview-design-id="${escapeHtml(design.id)}" data-overview-design-name="${escapeHtml(design.name)}" title="${escapeHtml(design.name)}">
       <span class="design-overview-label">${escapeHtml(design.name)}</span>
       ${(() => {
-        const previewSource = designThumbnailSource(design) || design.remoteUrl;
+        const loading = activeDesignDownloads.has(designDownloadKey(capture.captureId, design.id));
+        const previewSource = designThumbnailSource(design);
+        if (loading) {
+          return `<span class="design-overview-preview overview-pending is-loading">${iconMarkup(ImageIcon, "overview-pending-icon")}${iconMarkup(LoaderCircle, "overview-loading-icon")}</span>`;
+        }
         return previewSource
           ? `<span class="design-overview-preview"><img src="${escapeHtml(previewSource)}" alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false" /></span>`
-          : `<span class="design-overview-preview"></span>`;
+          : `<span class="design-overview-preview overview-pending${loading ? " is-loading" : ""}">${iconMarkup(ImageIcon, "overview-pending-icon")}${loading ? iconMarkup(LoaderCircle, "overview-loading-icon") : ""}</span>`;
       })()}
     </button>`).join("");
+  designOverview.innerHTML = folderCards + pageCards || '<p class="overview-empty">此文件夹为空</p>';
   applyCanvasZoom();
   designOverview.scrollTop = previousTop;
 }
 
+designOverview.addEventListener("dblclick", (event) => {
+  const folder = (event.target as Element).closest<HTMLElement>("[data-overview-folder-id]");
+  if (selectedCapture && folder?.dataset.overviewFolderId) {
+    openOverviewFolder(selectedCapture, folder.dataset.overviewFolderId);
+  }
+});
+
 designOverview.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-overview-design-id]");
+  if (!target && event.detail === 0) {
+    const id = (event.target as Element).closest<HTMLElement>("[data-overview-folder-id]")?.dataset.overviewFolderId;
+    if (selectedCapture && id) openOverviewFolder(selectedCapture, id);
+  }
   if (!target) return;
   selectDesignPage(target.dataset.overviewDesignId || "", target.dataset.overviewDesignName);
 });
@@ -3706,7 +3840,7 @@ async function startCapture(sourceUrl: string, options: StartCaptureOptions = {}
       activeCaptureKey = null;
     }
     setCapturing(false);
-    setStatus("抓取失败", "error");
+    setStatus(`抓取启动失败：${String(error)}`, "error");
     showError(String(error));
     progressPanel.classList.add("hidden");
   }
@@ -3739,19 +3873,25 @@ function projectCaptureUrl(input: string): string {
 
 captureForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (activeCaptureId && activeCaptureKey) {
+    void cancelActiveCapture();
+    return;
+  }
   const inputUrl = urlInput.value.trim();
   void startCapture(projectCaptureUrl(inputUrl), { historyUrl: inputUrl, force: true });
 });
 
 installPluginButton.addEventListener("click", () => void installCodexPlugin());
+
 clearCacheButton.addEventListener("click", requestClearCache);
 void listen("clear-all-local-data-requested", () => requestClearAllLocalData());
-cancelButton.addEventListener("click", async () => {
+async function cancelActiveCapture() {
   if (!activeCaptureId || !activeCaptureKey) return;
   const captureId = activeCaptureId;
   const captureKey = activeCaptureKey;
   try {
     await invoke("cancel_lanhu_capture", { captureId });
+    await invoke("delete_saved_capture", { captureId }).catch(() => undefined);
   } finally {
     failCaptureAttempt(captureKey, "抓取已取消，可重试");
     activeCaptureId = null;
@@ -3760,7 +3900,9 @@ cancelButton.addEventListener("click", async () => {
     progressPanel.classList.add("hidden");
     setStatus("已取消");
   }
-});
+}
+
+cancelButton.addEventListener("click", () => void cancelActiveCapture());
 
 historyList.addEventListener("click", (event) => {
   const downloadTarget = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-download-design-id]");
@@ -4214,7 +4356,7 @@ async function initialize() {
     activeCaptureKey = null;
     pendingDesignSelection = null;
     setCapturing(false);
-    setStatus("抓取失败", "error");
+    setStatus(`抓取失败：${payload.message}`, "error");
     showError(payload.message);
     progressPanel.classList.add("hidden");
   });

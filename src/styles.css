@@ -1607,6 +1607,77 @@ h2 {
   box-shadow: 0 2px 8px rgb(30 36 42 / 8%);
 }
 
+.overview-folder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #687078;
+  font-size: 12px;
+  user-select: none;
+}
+
+.overview-folder-icon {
+  width: min(42%, 96px);
+  height: auto;
+  color: #639eef;
+  fill: #dbeaff;
+  stroke-width: 1.2;
+}
+
+.overview-pending {
+  display: grid;
+  place-items: center;
+  color: #9aa2aa;
+}
+
+.overview-pending-icon {
+  width: 48px;
+  height: 48px;
+  stroke-width: 1.25;
+}
+
+.overview-loading-icon {
+  position: absolute;
+  z-index: 2;
+  width: 48px;
+  height: 48px;
+  color: #2f7bf6;
+  stroke-width: 2.8;
+  filter: drop-shadow(0 1px 2px rgb(255 255 255 / 80%));
+  animation: mcp-refresh-spin 0.8s linear infinite;
+}
+
+.overview-pending.is-loading {
+  position: relative;
+}
+
+.overview-pending.is-loading::before {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: rgb(226 237 255 / 78%);
+  content: "";
+}
+
+.overview-pending.is-loading .overview-pending-icon {
+  opacity: 0.35;
+}
+
+.overview-empty {
+  grid-column: 1 / -1;
+  color: #687078;
+  text-align: center;
+}
+
+.canvas-back-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+}
+
 .design-overview-label {
   display: block;
   margin-bottom: 8px;
@@ -1665,6 +1736,7 @@ h2 {
 }
 
 .canvas-back {
+  padding: 0;
   width: 30px;
   height: 30px;
   border: 1px solid #cdd1d4;
@@ -1678,6 +1750,22 @@ h2 {
 
 .canvas-back:hover {
   background: #f0f2f3;
+}
+
+.canvas-download {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid #cdd1d4;
+  border-radius: 5px;
+  background: #fff;
+  color: #4b5054;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.canvas-download:hover {
+  border-color: #4d8dff;
+  color: #2f7bf6;
 }
 
 .canvas-context > strong {

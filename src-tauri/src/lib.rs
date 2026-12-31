@@ -19,6 +19,7 @@ use url::{Host, Url};
 
 pub mod design_data;
 mod app_lifecycle;
+pub mod mcp_config;
 mod capture_storage;
 pub(crate) use capture_storage::*;
 mod lanhu_data;
@@ -835,16 +836,46 @@ fn poll_bridge_state(app: tauri::AppHandle, window: WebviewWindow, capture_id: S
 }
 
 fn cookie_header(window: &WebviewWindow, url: &Url) -> Result<Option<String>, String> {
-    let cookies = window
-        .cookies_for_url(url.clone())
-        .map_err(|error| format!("无法读取蓝湖登录态：{error}"))?;
-    if cookies.is_empty() {
-        return Ok(None);
+    // WKWebView has differed across macOS releases in how it matches a
+    // parent-domain cookie when queried with a subdomain URL. Query both
+    // Lanhu origins so a login completed on www.lanhuapp.com is also visible
+    // to the Rust HTTP client. Keep the first value for duplicate cookie
+    // names because the more specific domain is returned first by WebKit.
+    let origins = [
+        url.clone(),
+        Url::parse("https://lanhuapp.com/").expect("static URL"),
+        Url::parse("https://www.lanhuapp.com/").expect("static URL"),
+    ];
+    let mut seen_origins = HashSet::new();
+    let mut values = Vec::new();
+    let mut last_error = None;
+    let mut successful_query = false;
+    for origin in origins {
+        let key = origin.as_str().to_string();
+        if !seen_origins.insert(key) {
+            continue;
+        }
+        match window.cookies_for_url(origin) {
+            Ok(cookies) => {
+                successful_query = true;
+                for cookie in cookies {
+                    if !values.iter().any(|(name, _): &(String, String)| name == cookie.name()) {
+                        values.push((cookie.name().to_string(), cookie.value().to_string()));
+                    }
+                }
+            }
+            Err(error) => last_error = Some(error.to_string()),
+        }
     }
-
-    let value = cookies
-        .iter()
-        .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
+    if !successful_query {
+        return Err(format!(
+            "无法读取蓝湖登录态：{}",
+            last_error.unwrap_or_else(|| "WebView Cookie 查询失败".to_string())
+        ));
+    }
+    let value = values
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
         .collect::<Vec<_>>()
         .join("; ");
     Ok((!value.is_empty()).then_some(value))
@@ -2032,23 +2063,7 @@ fn cancel_lanhu_capture(
 
 #[tauri::command]
 fn codex_mcp_status() -> Result<bool, String> {
-    let Some(home) = dirs::home_dir() else {
-        return Ok(false);
-    };
-    let config_path = home.join(".codex").join("config.toml");
-    let config = match std::fs::read_to_string(config_path) {
-        Ok(config) => config,
-        Err(_) => return Ok(false),
-    };
-    if !config.contains("[mcp_servers.designbridge]") {
-        return Ok(false);
-    }
-
-    let candidates = [
-        home.join("plugins/designbridge/scripts/mcp.sh"),
-        home.join(".codex/plugins/cache/personal/designbridge/0.1.0/scripts/mcp.sh"),
-    ];
-    Ok(candidates.iter().any(|path| path.is_file()))
+    Ok(mcp_config::configured())
 }
 
 #[tauri::command]
