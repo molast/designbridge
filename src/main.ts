@@ -1,6 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChevronDown, Download, Folder, Image as ImageIcon, List, ListTree, LoaderCircle, Maximize2, Minimize2, RefreshCw, RotateCcw, Star, type LucideIcon } from "lucide-react";
@@ -35,35 +35,6 @@ type CaptureFailure = {
   captureId: string;
   message: string;
 };
-
-type BrowserCaptureRequested = {
-  captureId: string;
-  sourceUrl: string;
-};
-
-type BrowserExtensionInstallResult = {
-  extensionPath: string;
-  extensionId: string;
-  configuredBrowsers: string[];
-};
-
-type BrowserExtensionStatus = {
-  browser: string;
-  installed: boolean;
-  enabled: boolean;
-  autoCaptureReady: boolean;
-  nativeHostInstalled: boolean;
-  connected: boolean;
-  versionCurrent: boolean;
-  extensionVersion: string | null;
-};
-
-type BrowserExtensionHeartbeat = {
-  browser: string;
-  extensionVersion: string;
-};
-
-type CaptureMethod = "browser" | "webview";
 
 type DesignCommentReply = {
   id: string;
@@ -279,8 +250,6 @@ const urlInput = document.querySelector<HTMLInputElement>("#lanhu-url")!;
 const linkHistory = document.querySelector<HTMLElement>("#link-history")!;
 const captureButton = document.querySelector<HTMLButtonElement>("#capture-button")!;
 const cancelButton = document.querySelector<HTMLButtonElement>("#cancel-button")!;
-const captureMethodButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-capture-method]")];
-const browserConnectionState = document.querySelector<HTMLElement>("#browser-connection-state")!;
 const fieldError = document.querySelector<HTMLElement>("#field-error")!;
 const progressPanel = document.querySelector<HTMLElement>("#progress-panel")!;
 const progressMessage = document.querySelector<HTMLElement>("#progress-message")!;
@@ -291,7 +260,6 @@ const statusLogPanel = document.querySelector<HTMLElement>("#status-log-panel")!
 const statusLogList = document.querySelector<HTMLElement>("#status-log-list")!;
 const clearStatusLogButton = document.querySelector<HTMLButtonElement>("#clear-status-log")!;
 const statusLogs: { time: number; label: string; tone: string }[] = [];
-const installBrowserExtensionButton = document.querySelector<HTMLButtonElement>("#install-browser-extension-button")!;
 const installPluginButton = document.querySelector<HTMLButtonElement>("#install-plugin-button")!;
 const configureSkillButton = document.querySelector<HTMLButtonElement>("#configure-skill-button")!;
 const clearCacheButton = document.querySelector<HTMLButtonElement>("#clear-cache-button")!;
@@ -339,15 +307,6 @@ const deleteConfirmError = document.querySelector<HTMLElement>("#delete-confirm-
 const deleteCancelButton = document.querySelector<HTMLButtonElement>("#delete-cancel-button")!;
 const deleteConfirmButton = document.querySelector<HTMLButtonElement>("#delete-confirm-button")!;
 const updateIndicator = document.querySelector<HTMLButtonElement>("#update-indicator")!;
-const browserExtensionDialog = document.querySelector<HTMLDialogElement>("#browser-extension-dialog")!;
-const browserExtensionPath = document.querySelector<HTMLElement>("#browser-extension-path")!;
-const copyBrowserExtensionPathButton = document.querySelector<HTMLButtonElement>("#copy-browser-extension-path-button")!;
-const browserExtensionBrowsers = document.querySelector<HTMLElement>("#browser-extension-browsers")!;
-const browserExtensionBrowser = document.querySelector<HTMLSelectElement>("#browser-extension-browser")!;
-const openBrowserExtensionManagerButton = document.querySelector<HTMLButtonElement>("#open-browser-extension-manager-button")!;
-const openBrowserExtensionFolderButton = document.querySelector<HTMLButtonElement>("#open-browser-extension-folder-button")!;
-const browserExtensionDoneButton = document.querySelector<HTMLButtonElement>("#browser-extension-done-button")!;
-const browserExtensionError = document.querySelector<HTMLElement>("#browser-extension-error")!;
 const skillDialog = document.querySelector<HTMLDialogElement>("#skill-dialog")!;
 const permissionDialog = document.querySelector<HTMLDialogElement>("#permission-dialog")!;
 const permissionDialogClose = document.querySelector<HTMLButtonElement>("#permission-dialog-close")!;
@@ -447,7 +406,6 @@ let pendingClearCache = false;
 let pendingClearAllLocalData = false;
 let inspectorFitFrame = 0;
 let sidebarResizeState: { pointerId: number; startX: number; width: number } | null = null;
-let installedBrowserExtensionPath: string | null = null;
 
 const MIN_CANVAS_ZOOM = 4;
 const MAX_CANVAS_ZOOM = 400;
@@ -461,11 +419,8 @@ const CAPTURE_ATTEMPTS_STORAGE_KEY = "designbridge.capture.attempts";
 const HISTORY_SELECTED_KEY_STORAGE_KEY = "designbridge.history.selected-key";
 const HISTORY_SCROLL_TOP_STORAGE_KEY = "designbridge.history.scroll-top";
 const LINK_HISTORY_STORAGE_KEY = "designbridge.link-history.v2";
-const CAPTURE_METHOD_STORAGE_KEY = "designbridge.capture.method";
-const BROWSER_STORAGE_KEY = "designbridge.browser";
 let sidebarWidth = storedNumber(SIDEBAR_WIDTH_STORAGE_KEY, MIN_SIDEBAR_WIDTH);
 let sidebarCollapsed = storedValue(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true";
-let captureMethod: CaptureMethod = storedValue(CAPTURE_METHOD_STORAGE_KEY) === "browser" ? "browser" : "webview";
 let showingAllSlices = false;
 let linkHistoryEntries: LinkHistoryEntry[] = loadLinkHistory();
 let favoriteDesignKeys = loadFavoriteDesignKeys();
@@ -672,26 +627,6 @@ mountSidebarToggle(sidebarToggleRoot, {
   onChange: setSidebarCollapsed,
 });
 applySidebarState();
-
-const storedBrowser = storedValue(BROWSER_STORAGE_KEY);
-if (["chrome", "edge", "brave", "chromium"].includes(storedBrowser || "")) {
-  browserExtensionBrowser.value = storedBrowser!;
-}
-
-function setCaptureMethod(method: CaptureMethod, persist = true) {
-  const selected = captureMethodButtons.find((button) => button.dataset.captureMethod === method);
-  if (selected?.classList.contains("hidden")) method = "webview";
-  captureMethod = method;
-  captureMethodButtons.forEach((button) => {
-    const active = button.dataset.captureMethod === method;
-    button.classList.toggle("is-active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-  installBrowserExtensionButton.classList.toggle("hidden", method !== "browser");
-  if (persist) storeValue(CAPTURE_METHOD_STORAGE_KEY, method);
-}
-
-setCaptureMethod(captureMethod, false);
 
 function storedValue(key: string): string | null {
   try {
@@ -1563,161 +1498,6 @@ skillDeleteCancel.addEventListener("click", () => { pendingSkillDelete = null; s
 skillDeleteConfirm.addEventListener("click", async () => { if (!pendingSkillDelete) return; const name = pendingSkillDelete; skillDeleteConfirm.disabled = true; try { await invoke("delete_project_skill", { projectPath: skillProjectPath, skillName: name }); skillDeleteDialog.close(); await loadProjectSkills(); } finally { pendingSkillDelete = null; skillDeleteConfirm.disabled = false; } });
 skillDialogClose.addEventListener("click", () => skillDialog.close());
 
-async function openInstalledBrowserExtension() {
-  if (!installedBrowserExtensionPath) return;
-  try {
-    await openPath(installedBrowserExtensionPath);
-  } catch (error) {
-    setStatus("无法自动打开扩展目录", "error");
-    showError(`扩展已经安装，但无法打开目录：${String(error)}`);
-  }
-}
-
-async function copyBrowserExtensionPath() {
-  if (!installedBrowserExtensionPath) return;
-  try {
-    await navigator.clipboard.writeText(installedBrowserExtensionPath);
-    copyBrowserExtensionPathButton.textContent = "已复制目录";
-    window.setTimeout(() => {
-      copyBrowserExtensionPathButton.textContent = "复制扩展目录";
-    }, 1600);
-  } catch (error) {
-    showError(`无法复制扩展目录：${String(error)}`);
-  }
-}
-
-async function openBrowserExtensionManager() {
-  openBrowserExtensionManagerButton.disabled = true;
-  openBrowserExtensionManagerButton.textContent = "正在打开…";
-  browserExtensionError.textContent = "";
-  browserExtensionError.classList.add("hidden");
-  try {
-    await invoke("open_browser_extension_manager", { browser: browserExtensionBrowser.value });
-    openBrowserExtensionManagerButton.textContent = "扩展管理页已打开";
-    setStatus("请在浏览器中点击“加载已解压的扩展程序”", "working");
-  } catch (error) {
-    openBrowserExtensionManagerButton.textContent = "重新打开";
-    browserExtensionError.textContent = String(error);
-    browserExtensionError.classList.remove("hidden");
-  } finally {
-    openBrowserExtensionManagerButton.disabled = false;
-  }
-}
-
-async function installBrowserExtension() {
-  installBrowserExtensionButton.disabled = true;
-  installBrowserExtensionButton.textContent = "正在准备…";
-  setStatus("正在准备浏览器扩展", "working");
-  clearError();
-
-  try {
-    const result = await invoke<BrowserExtensionInstallResult>("install_browser_extension");
-    installedBrowserExtensionPath = result.extensionPath;
-    browserExtensionPath.textContent = result.extensionPath;
-    browserExtensionBrowsers.textContent = result.configuredBrowsers.length
-      ? result.configuredBrowsers.join("、")
-      : "Chrome / Edge / Chromium";
-    browserExtensionError.textContent = "";
-    browserExtensionError.classList.add("hidden");
-    openBrowserExtensionManagerButton.textContent = "打开扩展管理页";
-    browserExtensionDialog.showModal();
-    browserExtensionDialog.focus({ preventScroll: true });
-    installBrowserExtensionButton.textContent = "浏览器扩展已准备";
-    setStatus("请在浏览器中确认加载扩展", "working");
-  } catch (error) {
-    installBrowserExtensionButton.textContent = "安装失败，重试";
-    setStatus("浏览器扩展安装失败", "error");
-    showError(String(error));
-  } finally {
-    installBrowserExtensionButton.disabled = false;
-  }
-}
-
-function browserExtensionReady(status: BrowserExtensionStatus): boolean {
-  return status.installed
-    && status.enabled
-    && status.autoCaptureReady
-    && status.nativeHostInstalled
-    && status.connected
-    && status.versionCurrent;
-}
-
-function renderBrowserExtensionStatus(status: BrowserExtensionStatus | null) {
-  const methodButton = captureMethodButtons.find((button) => button.dataset.captureMethod === "browser");
-  const ready = status ? browserExtensionReady(status) : false;
-  methodButton?.classList.toggle("is-available", ready);
-  methodButton?.classList.toggle("is-unavailable", Boolean(status) && !ready);
-  browserConnectionState.classList.toggle("is-checking", !status);
-  browserConnectionState.classList.toggle("is-connected", ready);
-  browserConnectionState.classList.toggle("is-disconnected", Boolean(status) && !ready);
-  browserConnectionState.textContent = !status ? "检测中" : ready ? "已连接" : "未连接";
-
-  if (!methodButton) return;
-  methodButton.title = !status
-    ? "正在检测浏览器扩展连接"
-    : ready
-      ? `${status.browser}：扩展 ${status.extensionVersion} 已连接当前客户端`
-      : status.connected && !status.versionCurrent
-        ? `${status.browser}：扩展版本 ${status.extensionVersion || "未知"}，需要更新并重新加载`
-        : status.installed
-          ? `${status.browser}：扩展未连接当前客户端`
-          : `${status.browser}：未检测到 DesignBridge 扩展`;
-}
-
-function browserExtensionUnavailableMessage(status: BrowserExtensionStatus): string {
-  if (status.connected && !status.versionCurrent) {
-    return `${status.browser} 中仍是旧版 DesignBridge 扩展（${status.extensionVersion || "版本未知"}），请重新安装并在扩展管理页点击“重新加载”`;
-  }
-  if (!status.nativeHostInstalled) {
-    return "浏览器通信程序尚未安装，请重新点击“安装浏览器扩展”";
-  }
-  if (status.installed && !status.enabled) {
-    return `${status.browser} 中的 DesignBridge 扩展未启用，请先在扩展管理页启用`;
-  }
-  if (status.installed && status.enabled && !status.autoCaptureReady) {
-    return `${status.browser} 中仍是旧版 DesignBridge 扩展，请在扩展管理页点击“重新加载”`;
-  }
-  if (status.installed) {
-    return `${status.browser} 中的 DesignBridge 扩展未连接当前客户端，请确认浏览器正在运行并重新加载扩展`;
-  }
-  return `未检测到 ${status.browser} 中的 DesignBridge 扩展，请先点击“安装浏览器扩展”`;
-}
-
-async function refreshBrowserExtensionStatus(announce = false): Promise<BrowserExtensionStatus> {
-  const status = await invoke<BrowserExtensionStatus>("browser_extension_status", {
-    browser: browserExtensionBrowser.value,
-  });
-  const ready = browserExtensionReady(status);
-  renderBrowserExtensionStatus(status);
-  if (["浏览器扩展已准备", "安装失败，重试"].includes(installBrowserExtensionButton.textContent || "")) {
-    installBrowserExtensionButton.textContent = "安装浏览器扩展";
-  }
-
-  if (announce) {
-    const label = ready ? `${status.browser} 扩展已连接` : "浏览器扩展未连接";
-    setStatus(label, ready ? "success" : "error");
-  }
-  return status;
-}
-
-function reportBrowserExtensionStatus() {
-  renderBrowserExtensionStatus(null);
-  void refreshBrowserExtensionStatus(true).catch((error) => {
-    renderBrowserExtensionStatus({
-      browser: browserExtensionBrowser.selectedOptions[0]?.textContent || "当前浏览器",
-      installed: false,
-      enabled: false,
-      autoCaptureReady: false,
-      nativeHostInstalled: false,
-      connected: false,
-      versionCurrent: false,
-      extensionVersion: null,
-    });
-    setStatus("无法检测浏览器插件", "error");
-    showError(String(error));
-  });
-}
-
 function showError(message: string) {
   fieldError.textContent = message;
   fieldError.classList.remove("hidden");
@@ -1783,9 +1563,6 @@ function setCapturing(capturing: boolean) {
   captureButton.textContent = capturing ? "抓取中…" : "开始抓取";
   cancelButton.classList.toggle("hidden", !capturing);
   urlInput.disabled = capturing;
-  captureMethodButtons.forEach((button) => {
-    button.disabled = capturing;
-  });
   clearCacheButton.disabled = capturing;
   showMcpRefreshState(capturing && activeCaptureKey === activeCurrentPageRefreshKey);
   if (!capturing) {
@@ -1800,51 +1577,6 @@ function updateCaptureButtonState() {
 }
 
 updateCaptureButtonState();
-
-function beginBrowserCapture(request: BrowserCaptureRequested) {
-  clearError();
-  setCaptureMethod("browser");
-  const key = captureSourceKey(request.sourceUrl);
-  const existingCapture = history.find((capture) => captureSourceKey(capture.sourceUrl) === key);
-  if (existingCapture && !isSinglePageSource(request.sourceUrl)) replacementCaptureIds.set(key, existingCapture.captureId);
-
-  let attempt = captureAttempts.find((item) => item.key === key);
-  if (!attempt) {
-    attempt = {
-      key,
-      sourceUrl: request.sourceUrl,
-      captureId: request.captureId,
-      status: "capturing",
-      message: "已从浏览器接收设计稿，Rust 正在读取数据…",
-      percent: 18,
-      updatedAt: Date.now(),
-    };
-    captureAttempts.push(attempt);
-  } else {
-    attempt.sourceUrl = request.sourceUrl;
-    attempt.captureId = request.captureId;
-    attempt.status = "capturing";
-    attempt.message = "已从浏览器接收设计稿，Rust 正在读取数据…";
-    attempt.percent = 18;
-    attempt.updatedAt = Date.now();
-  }
-
-  persistCaptureAttempts();
-  activeCaptureId = request.captureId;
-  activeCaptureKey = key;
-  urlInput.value = request.sourceUrl;
-  if (existingCapture) renderCapture(existingCapture);
-  else renderCaptureAttempt(attempt);
-  scrollHistoryEntryIntoView(key);
-  setCapturing(true);
-  setStatus("浏览器扩展抓取中", "working");
-  setProgress({
-    captureId: request.captureId,
-    stage: "authorize",
-    message: attempt.message,
-    percent: attempt.percent,
-  });
-}
 
 function dedupeHistory(captures: CaptureResult[]): CaptureResult[] {
   const sorted = [...captures].sort((a, b) => b.capturedAt - a.capturedAt);
@@ -3917,23 +3649,6 @@ async function startCapture(sourceUrl: string, options: StartCaptureOptions = {}
   }
   if (existingCapture && !isSinglePageSource(normalizedUrl)) replacementCaptureIds.set(key, existingCapture.captureId);
 
-  if (captureMethod === "browser") {
-    try {
-      const extensionStatus = await refreshBrowserExtensionStatus();
-      if (!browserExtensionReady(extensionStatus)) {
-        replacementCaptureIds.delete(key);
-        setStatus("浏览器扩展未连接", "error");
-        showError(browserExtensionUnavailableMessage(extensionStatus));
-        return;
-      }
-    } catch (error) {
-      replacementCaptureIds.delete(key);
-      setStatus("无法检测浏览器扩展", "error");
-      showError(String(error));
-      return;
-    }
-  }
-
   const existingAttempt = captureAttempts.find((attempt) => attempt.key === key);
   if (existingAttempt?.status === "capturing") {
     renderCaptureAttempt(existingAttempt);
@@ -3947,7 +3662,7 @@ async function startCapture(sourceUrl: string, options: StartCaptureOptions = {}
     sourceUrl: normalizedUrl,
     captureId: null,
     status: "capturing",
-    message: captureMethod === "browser" ? "正在打开系统浏览器…" : "正在打开蓝湖窗口…",
+    message: "正在打开蓝湖窗口…",
     percent: 4,
     updatedAt: Date.now(),
   };
@@ -3955,10 +3670,10 @@ async function startCapture(sourceUrl: string, options: StartCaptureOptions = {}
   attempt.captureId = null;
   attempt.status = "capturing";
   attempt.message = options.force
-    ? captureMethod === "browser" ? "正在通过浏览器扩展刷新设计稿…" : "正在强制刷新设计稿…"
+    ? "正在强制刷新设计稿…"
     : existingCapture
       ? "正在更新旧版图层数据…"
-      : captureMethod === "browser" ? "正在打开系统浏览器…" : "正在打开蓝湖窗口…";
+      : "正在打开蓝湖窗口…";
   attempt.percent = 4;
   attempt.updatedAt = Date.now();
   if (!existingAttempt) captureAttempts.push(attempt);
@@ -3980,18 +3695,13 @@ async function startCapture(sourceUrl: string, options: StartCaptureOptions = {}
       ? "正在刷新设计稿"
       : existingCapture
         ? "正在更新图层数据"
-        : captureMethod === "browser" ? "等待浏览器扩展" : "等待蓝湖授权",
+        : "等待蓝湖授权",
     "working",
   );
   setProgress({ captureId: "", stage: "authorize", message: attempt.message, percent: 4 });
 
   try {
-    const captureId = captureMethod === "browser"
-      ? await invoke<string>("start_browser_extension_capture", {
-          url: normalizedUrl,
-          browser: browserExtensionBrowser.value,
-        })
-      : await invoke<string>("start_lanhu_capture", { url: normalizedUrl });
+    const captureId = await invoke<string>("start_lanhu_capture", { url: normalizedUrl });
     if (attempt.status !== "capturing" || activeCaptureKey !== key) return;
     activeCaptureId = captureId;
     attempt.captureId = captureId;
@@ -4043,32 +3753,6 @@ captureForm.addEventListener("submit", (event) => {
 installPluginButton.addEventListener("click", () => void installCodexPlugin());
 clearCacheButton.addEventListener("click", requestClearCache);
 void listen("clear-all-local-data-requested", () => requestClearAllLocalData());
-installBrowserExtensionButton.addEventListener("click", () => void installBrowserExtension());
-captureMethodButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    const method = button.dataset.captureMethod === "webview" ? "webview" : "browser";
-    setCaptureMethod(method);
-    clearError();
-    if (method === "browser") reportBrowserExtensionStatus();
-    else setStatus("将使用内置窗口抓取", "idle");
-  });
-});
-browserExtensionBrowser.addEventListener("change", () => {
-  storeValue(BROWSER_STORAGE_KEY, browserExtensionBrowser.value);
-  if (captureMethod === "browser") reportBrowserExtensionStatus();
-});
-openBrowserExtensionManagerButton.addEventListener("click", () => void openBrowserExtensionManager());
-openBrowserExtensionFolderButton.addEventListener("click", () => void openInstalledBrowserExtension());
-copyBrowserExtensionPathButton.addEventListener("click", () => void copyBrowserExtensionPath());
-browserExtensionDoneButton.addEventListener("click", () => {
-  browserExtensionDialog.close();
-  reportBrowserExtensionStatus();
-});
-browserExtensionDialog.addEventListener("cancel", (event) => {
-  event.preventDefault();
-  browserExtensionDialog.close();
-});
-
 cancelButton.addEventListener("click", async () => {
   if (!activeCaptureId || !activeCaptureKey) return;
   const captureId = activeCaptureId;
@@ -4509,17 +4193,6 @@ window.addEventListener("resize", () => {
 window.addEventListener("scroll", scheduleInspectorFit, { passive: true });
 
 async function initialize() {
-  await listen<BrowserExtensionHeartbeat>("browser-extension-heartbeat", ({ payload }) => {
-    if (payload.browser !== browserExtensionBrowser.value) return;
-    void refreshBrowserExtensionStatus().catch((error) => {
-      console.warn("浏览器插件心跳状态更新失败", error);
-    });
-  });
-
-  await listen<BrowserCaptureRequested>("browser-capture-requested", ({ payload }) => {
-    beginBrowserCapture(payload);
-  });
-
   await listen<CaptureProgress>("capture-progress", ({ payload }) => {
     if (activeCaptureId && payload.captureId !== activeCaptureId) return;
     const attempt = updateAttemptProgress(payload);
@@ -4659,24 +4332,10 @@ async function initialize() {
   if (rememberedAttempt) renderCaptureAttempt(rememberedAttempt);
   else renderHistory();
 
-  try {
-    await refreshBrowserExtensionStatus();
-  } catch (error) {
-    console.warn("浏览器插件状态检测失败", error);
-    renderBrowserExtensionStatus(null);
-  }
-
   await refreshCodexMcpStatus();
 
   window.setInterval(reconcileGroupDownloadStatus, 3000);
   window.addEventListener("focus", reconcileGroupDownloadStatus);
-  window.setInterval(() => {
-    if (captureMethod !== "browser") return;
-    void refreshBrowserExtensionStatus().catch((error) => {
-      console.warn("浏览器插件实时状态检测失败", error);
-      renderBrowserExtensionStatus(null);
-    });
-  }, 3000);
 
   try {
     history = dedupeHistory(await invoke<CaptureResult[]>("list_saved_captures"));

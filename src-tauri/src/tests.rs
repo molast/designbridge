@@ -539,40 +539,6 @@
     }
 
     #[test]
-    fn limits_browser_extension_manager_targets() {
-        assert_eq!(
-            browser_extension_manager_target("chrome").unwrap(),
-            ("Google Chrome", "chrome://extensions/")
-        );
-        assert_eq!(
-            browser_extension_manager_target("edge").unwrap(),
-            ("Microsoft Edge", "edge://extensions/")
-        );
-        assert!(browser_extension_manager_target("safari").is_err());
-    }
-
-    #[test]
-    fn adds_browser_capture_marker_without_changing_lanhu_route() {
-        let source = lanhu_url(
-            "https://lanhuapp.com/web/#/item/project/detailDetach?pid=project&image_id=design",
-        )
-        .unwrap();
-        let marked = browser_capture_url(source, "123-4");
-
-        assert_eq!(
-            marked
-                .query_pairs()
-                .find(|(key, _)| key == "designbridge_capture")
-                .map(|(_, value)| value.into_owned())
-                .as_deref(),
-            Some("123-4")
-        );
-        let route = lanhu_route(&marked);
-        assert_eq!(route.project_id.as_deref(), Some("project"));
-        assert_eq!(route.image_id.as_deref(), Some("design"));
-    }
-
-    #[test]
     fn treats_explicit_image_links_as_single_pages_but_sets_as_collections() {
         let page = lanhu_url(
             "https://lanhuapp.com/web/#/item/project/detailDetach?pid=project&image_id=design&type=image",
@@ -600,43 +566,9 @@
     }
 
     #[test]
-    fn reads_optional_browser_capture_id_from_camel_case() {
-        let request: BrowserCaptureRequest = serde_json::from_value(serde_json::json!({
-            "version": 1,
-            "type": "capture",
-            "captureId": "123-4",
-            "url": "https://lanhuapp.com/web/#/?pid=project&image_id=design",
-            "cookie": "",
-            "authToken": "secret"
-        }))
-        .unwrap();
-
-        assert_eq!(request.capture_id.as_deref(), Some("123-4"));
-        assert_eq!(request.auth_token, "secret");
-    }
-
-    #[test]
     fn creates_lanhu_basic_authorization_from_page_token() {
         let value = lanhu_authorization_header("secret").unwrap();
         assert_eq!(value.to_str().unwrap(), "Basic c2VjcmV0Og==");
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn distinguishes_installed_extension_from_loaded_auto_capture_script() {
-        let old_settings = serde_json::json!({
-            "disable_reasons": [],
-            "active_permissions": { "scriptable_host": [] }
-        });
-        assert_eq!(extension_setting_state(&old_settings), (true, false));
-
-        let current_settings = serde_json::json!({
-            "disable_reasons": [],
-            "active_permissions": {
-                "scriptable_host": ["https://*.lanhuapp.com/*"]
-            }
-        });
-        assert_eq!(extension_setting_state(&current_settings), (true, true));
     }
 
     #[test]

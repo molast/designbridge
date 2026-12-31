@@ -12,24 +12,13 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Mutex,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use url::{Host, Url};
 
-#[cfg(unix)]
-use std::{
-    io::{Read, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
-};
-
 pub mod design_data;
 mod app_lifecycle;
-mod browser_extension;
-pub(crate) use browser_extension::*;
 mod capture_storage;
 pub(crate) use capture_storage::*;
 mod lanhu_data;
@@ -43,13 +32,8 @@ use design_data::*;
 
 const TITLE_PREFIX: &str = "__DESIGNBRIDGE__";
 const MAX_IMAGE_BYTES: u64 = 100 * 1024 * 1024;
-const MAX_BROWSER_MESSAGE_BYTES: usize = 256 * 1024;
-const BROWSER_EXTENSION_ID: &str = "gdpjdkhhfielmlddencemafipiebldcf";
-const BROWSER_NATIVE_HOST_NAME: &str = "com.designbridge.browser";
-const BROWSER_EXTENSION_VERSION: &str = "0.3.2";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const UPDATE_REPOSITORY: &str = "molast/designbridge";
-const BROWSER_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(8);
 static CAPTURE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn release_version(value: &str) -> Option<[u64; 3]> {
@@ -74,18 +58,10 @@ struct CaptureRuntime {
 #[derive(Default)]
 struct CaptureRuntimeInner {
     active: HashSet<String>,
-    browser_started: HashSet<String>,
     cancelled: HashSet<String>,
     sources: HashMap<String, String>,
     chunks: HashMap<String, ChunkAccumulator>,
-    browser_heartbeats: HashMap<String, BrowserHeartbeat>,
     design_downloads: HashSet<String>,
-}
-
-#[derive(Clone, Debug)]
-struct BrowserHeartbeat {
-    received_at: Instant,
-    extension_version: String,
 }
 
 #[derive(Debug)]
@@ -159,73 +135,6 @@ struct CaptureProgress {
 struct CaptureFailure {
     capture_id: String,
     message: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserCaptureRequested {
-    capture_id: String,
-    source_url: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserExtensionHeartbeat {
-    browser: String,
-    extension_version: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserCaptureRequest {
-    version: u8,
-    #[serde(rename = "type")]
-    request_type: String,
-    #[serde(default)]
-    capture_id: Option<String>,
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    cookie: String,
-    #[serde(default)]
-    auth_token: String,
-    #[serde(default)]
-    browser: String,
-    #[serde(default)]
-    extension_version: String,
-    #[serde(default)]
-    session_id: String,
-    #[serde(default)]
-    message: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserCaptureResponse {
-    ok: bool,
-    capture_id: Option<String>,
-    message: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserExtensionInstallResult {
-    extension_path: String,
-    extension_id: String,
-    configured_browsers: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserExtensionStatus {
-    browser: String,
-    installed: bool,
-    enabled: bool,
-    auto_capture_ready: bool,
-    native_host_installed: bool,
-    connected: bool,
-    version_current: bool,
-    extension_version: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -731,349 +640,6 @@ fn reserve_capture(
     Ok(())
 }
 
-fn claim_browser_capture(
-    runtime: &CaptureRuntime,
-    capture_id: &str,
-    request_route: &LanhuRoute,
-) -> Result<String, String> {
-    if !valid_capture_id(capture_id) {
-        return Err("浏览器扩展返回了无效的抓取任务 ID".to_string());
-    }
-
-    let mut inner = runtime
-        .inner
-        .lock()
-        .map_err(|_| "抓取状态不可用".to_string())?;
-    if !inner.active.contains(capture_id) {
-        return Err("抓取任务已取消或已经超时，请在客户端重新开始".to_string());
-    }
-    if inner.browser_started.contains(capture_id) {
-        return Err("浏览器扩展已经提交过该抓取任务".to_string());
-    }
-
-    let source_url = inner
-        .sources
-        .get(capture_id)
-        .cloned()
-        .ok_or_else(|| "找不到浏览器抓取任务".to_string())?;
-    let source_route = lanhu_route(&lanhu_url(&source_url)?);
-    if source_route.project_id != request_route.project_id
-        || source_route.image_id != request_route.image_id
-    {
-        return Err("浏览器返回的设计稿与客户端请求不一致".to_string());
-    }
-
-    inner.browser_started.insert(capture_id.to_string());
-    Ok(source_url)
-}
-
-fn mark_browser_capture_started(runtime: &CaptureRuntime, capture_id: &str) -> Result<(), String> {
-    runtime
-        .inner
-        .lock()
-        .map_err(|_| "抓取状态不可用".to_string())?
-        .browser_started
-        .insert(capture_id.to_string());
-    Ok(())
-}
-
-fn expire_pending_browser_capture(runtime: &CaptureRuntime, capture_id: &str) -> bool {
-    let Ok(mut inner) = runtime.inner.lock() else {
-        return false;
-    };
-    if !inner.active.contains(capture_id) || inner.browser_started.contains(capture_id) {
-        return false;
-    }
-
-    inner.active.remove(capture_id);
-    inner.sources.remove(capture_id);
-    inner
-        .chunks
-        .retain(|key, _| !key.starts_with(&format!("{capture_id}:")));
-    true
-}
-
-#[cfg(unix)]
-fn read_browser_frame(stream: &mut impl Read) -> Result<Option<Vec<u8>>, String> {
-    let mut length = [0u8; 4];
-    match stream.read_exact(&mut length) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(format!("无法读取浏览器扩展消息长度：{error}")),
-    }
-    let length = u32::from_ne_bytes(length) as usize;
-    if length == 0 || length > MAX_BROWSER_MESSAGE_BYTES {
-        return Err("浏览器扩展消息大小无效".to_string());
-    }
-    let mut payload = vec![0u8; length];
-    stream
-        .read_exact(&mut payload)
-        .map_err(|error| format!("无法读取浏览器扩展消息：{error}"))?;
-    Ok(Some(payload))
-}
-
-#[cfg(unix)]
-fn write_browser_frame(stream: &mut impl Write, payload: &[u8]) -> Result<(), String> {
-    if payload.is_empty() || payload.len() > MAX_BROWSER_MESSAGE_BYTES {
-        return Err("浏览器扩展响应大小无效".to_string());
-    }
-    stream
-        .write_all(&(payload.len() as u32).to_ne_bytes())
-        .and_then(|_| stream.write_all(payload))
-        .and_then(|_| stream.flush())
-        .map_err(|error| format!("无法写入浏览器扩展响应：{error}"))
-}
-
-fn queue_browser_capture(
-    app: tauri::AppHandle,
-    request: BrowserCaptureRequest,
-) -> Result<String, String> {
-    if request.version != 1 || request.request_type != "capture" {
-        return Err("浏览器扩展协议版本不受支持".to_string());
-    }
-    if request.cookie.len() > 128 * 1024 || request.auth_token.len() > 16 * 1024 {
-        return Err("未读取到有效的蓝湖登录状态".to_string());
-    }
-    if request.cookie.is_empty() && request.auth_token.is_empty() {
-        return Err("未读取到有效的蓝湖登录状态".to_string());
-    }
-    if !request.cookie.is_empty() {
-        header::HeaderValue::from_str(&request.cookie)
-            .map_err(|_| "蓝湖登录状态格式无效".to_string())?;
-    }
-    if !request.auth_token.is_empty() {
-        lanhu_authorization_header(&request.auth_token)?;
-    }
-
-    let request_url = lanhu_url(&request.url)?;
-    let request_route = lanhu_route(&request_url);
-    if request_route.project_id.is_none() {
-        return Err("请在浏览器中打开蓝湖项目页面".to_string());
-    }
-
-    let runtime = app.state::<CaptureRuntime>();
-    let (capture_id, source_url) = if let Some(requested_id) = request.capture_id.as_deref() {
-        let source_url = claim_browser_capture(&runtime, requested_id, &request_route)?;
-        (requested_id.to_string(), source_url)
-    } else {
-        let capture_id = capture_id();
-        let source_url = request.url.trim().to_string();
-        reserve_capture(&runtime, &capture_id, &source_url)?;
-        if let Err(error) = mark_browser_capture_started(&runtime, &capture_id) {
-            take_source(&runtime, &capture_id);
-            return Err(error);
-        }
-        (capture_id, source_url)
-    };
-    let route = lanhu_route(&lanhu_url(&source_url)?);
-    let _ = app.emit(
-        "browser-capture-requested",
-        BrowserCaptureRequested {
-            capture_id: capture_id.clone(),
-            source_url: source_url.clone(),
-        },
-    );
-    emit_progress(
-        &app,
-        &capture_id,
-        "authorize",
-        "已收到浏览器扩展请求，Rust 正在读取设计数据…",
-        18,
-    );
-
-    let task_app = app.clone();
-    let task_capture_id = capture_id.clone();
-    tauri::async_runtime::spawn(async move {
-        let result = fetch_and_persist_browser_lanhu(
-            &task_app,
-            &task_capture_id,
-            &source_url,
-            &route,
-            &request.cookie,
-            &request.auth_token,
-        )
-        .await;
-        match result {
-            Ok(capture) => {
-                let _ = task_app.emit("capture-complete", capture);
-            }
-            Err(error) => {
-                take_source(&task_app.state::<CaptureRuntime>(), &task_capture_id);
-                emit_failure(&task_app, &task_capture_id, error);
-            }
-        }
-    });
-    Ok(capture_id)
-}
-
-fn record_browser_heartbeat(
-    app: &tauri::AppHandle,
-    request: &BrowserCaptureRequest,
-) -> Result<(), String> {
-    if request.version != 1 || request.request_type != "heartbeat" {
-        return Err("浏览器扩展协议版本不受支持".to_string());
-    }
-    browser_extension_manager_target(&request.browser)?;
-    if request.extension_version.is_empty()
-        || request.extension_version.len() > 32
-        || request.session_id.is_empty()
-        || request.session_id.len() > 80
-    {
-        return Err("浏览器扩展心跳信息无效".to_string());
-    }
-
-    app.state::<CaptureRuntime>()
-        .inner
-        .lock()
-        .map_err(|_| "浏览器扩展状态不可用".to_string())?
-        .browser_heartbeats
-        .insert(
-            request.browser.clone(),
-            BrowserHeartbeat {
-                received_at: Instant::now(),
-                extension_version: request.extension_version.clone(),
-            },
-        );
-    let _ = app.emit(
-        "browser-extension-heartbeat",
-        BrowserExtensionHeartbeat {
-            browser: request.browser.clone(),
-            extension_version: request.extension_version.clone(),
-        },
-    );
-    Ok(())
-}
-
-fn record_browser_capture_error(
-    app: &tauri::AppHandle,
-    request: &BrowserCaptureRequest,
-) -> Result<(), String> {
-    let capture_id = request
-        .capture_id
-        .as_deref()
-        .ok_or_else(|| "浏览器扩展未提供抓取任务 ID".to_string())?;
-    if !valid_capture_id(capture_id) || request.message.is_empty() || request.message.len() > 500 {
-        return Err("浏览器扩展错误信息无效".to_string());
-    }
-
-    let source_url = take_source(&app.state::<CaptureRuntime>(), capture_id)
-        .ok_or_else(|| "抓取任务已取消或已经超时".to_string())?;
-    let expected_route = lanhu_route(&lanhu_url(&source_url)?);
-    let request_route = lanhu_route(&lanhu_url(&request.url)?);
-    if expected_route.project_id != request_route.project_id
-        || expected_route.image_id != request_route.image_id
-    {
-        return Err("浏览器返回的设计稿与客户端请求不一致".to_string());
-    }
-
-    emit_failure(app, capture_id, &request.message);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn handle_browser_connection(app: tauri::AppHandle, mut stream: UnixStream) {
-    let response = match read_browser_frame(&mut stream) {
-        Ok(Some(payload)) => match serde_json::from_slice::<BrowserCaptureRequest>(&payload) {
-            Ok(request) if request.request_type == "capture" => {
-                match queue_browser_capture(app, request) {
-                    Ok(capture_id) => BrowserCaptureResponse {
-                        ok: true,
-                        capture_id: Some(capture_id),
-                        message: "已开始抓取当前蓝湖设计稿".to_string(),
-                    },
-                    Err(message) => BrowserCaptureResponse {
-                        ok: false,
-                        capture_id: None,
-                        message,
-                    },
-                }
-            }
-            Ok(request) if request.request_type == "heartbeat" => {
-                match record_browser_heartbeat(&app, &request) {
-                    Ok(()) => BrowserCaptureResponse {
-                        ok: true,
-                        capture_id: None,
-                        message: "DesignBridge 客户端已连接".to_string(),
-                    },
-                    Err(message) => BrowserCaptureResponse {
-                        ok: false,
-                        capture_id: None,
-                        message,
-                    },
-                }
-            }
-            Ok(request) if request.request_type == "captureError" => {
-                match record_browser_capture_error(&app, &request) {
-                    Ok(()) => BrowserCaptureResponse {
-                        ok: true,
-                        capture_id: request.capture_id,
-                        message: "抓取失败信息已发送到客户端".to_string(),
-                    },
-                    Err(message) => BrowserCaptureResponse {
-                        ok: false,
-                        capture_id: None,
-                        message,
-                    },
-                }
-            }
-            Ok(_) => BrowserCaptureResponse {
-                ok: false,
-                capture_id: None,
-                message: "浏览器扩展协议版本不受支持".to_string(),
-            },
-            Err(_) => BrowserCaptureResponse {
-                ok: false,
-                capture_id: None,
-                message: "无法解析浏览器扩展请求".to_string(),
-            },
-        },
-        Ok(None) => return,
-        Err(message) => BrowserCaptureResponse {
-            ok: false,
-            capture_id: None,
-            message,
-        },
-    };
-    if let Ok(payload) = serde_json::to_vec(&response) {
-        let _ = write_browser_frame(&mut stream, &payload);
-    }
-}
-
-#[cfg(unix)]
-fn start_browser_extension_listener(app: tauri::AppHandle) -> Result<(), String> {
-    let socket_path = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("无法确定应用数据目录：{error}"))?
-        .join("browser-extension.sock");
-    if let Some(parent) = socket_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("无法创建浏览器扩展数据目录：{error}"))?;
-    }
-    if socket_path.exists() {
-        std::fs::remove_file(&socket_path)
-            .map_err(|error| format!("无法清理浏览器扩展通信文件：{error}"))?;
-    }
-    let listener = UnixListener::bind(&socket_path)
-        .map_err(|error| format!("无法启动浏览器扩展通信服务：{error}"))?;
-    std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("无法设置浏览器扩展通信权限：{error}"))?;
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            match stream {
-                Ok(stream) => handle_browser_connection(app.clone(), stream),
-                Err(error) => eprintln!("browser extension connection failed: {error}"),
-            }
-        }
-    });
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn start_browser_extension_listener(_app: tauri::AppHandle) -> Result<(), String> {
-    Ok(())
-}
-
 fn collect_chunk(
     runtime: &CaptureRuntime,
     message: &TitleMessage<'_>,
@@ -1122,7 +688,6 @@ struct BridgeState {
 fn take_source(runtime: &CaptureRuntime, capture_id: &str) -> Option<String> {
     let mut inner = runtime.inner.lock().ok()?;
     inner.active.remove(capture_id);
-    inner.browser_started.remove(capture_id);
     inner
         .chunks
         .retain(|key, _| !key.starts_with(&format!("{capture_id}:")));
@@ -1667,25 +1232,6 @@ async fn fetch_and_persist_lanhu(
     let source = take_source(&app.state::<CaptureRuntime>(), capture_id)
         .unwrap_or_else(|| source_url.to_string());
     let _ = window.close();
-    let result = persist_project(app, capture_id, &source, project).await?;
-    if route.single_page {
-        persist_page_into_collection(app, &result).await?;
-    }
-    Ok(result)
-}
-
-async fn fetch_and_persist_browser_lanhu(
-    app: &tauri::AppHandle,
-    capture_id: &str,
-    source_url: &str,
-    route: &LanhuRoute,
-    cookie: &str,
-    auth_token: &str,
-) -> Result<CaptureResult, String> {
-    let project =
-        fetch_lanhu_project(app, capture_id, source_url, route, cookie, auth_token).await?;
-    let source = take_source(&app.state::<CaptureRuntime>(), capture_id)
-        .unwrap_or_else(|| source_url.to_string());
     let result = persist_project(app, capture_id, &source, project).await?;
     if route.single_page {
         persist_page_into_collection(app, &result).await?;
@@ -2779,13 +2325,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app_lifecycle::configure(app.handle())?;
-            start_browser_extension_listener(app.handle().clone())
-                .map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             start_lanhu_capture,
-            start_browser_extension_capture,
             cancel_lanhu_capture,
             download_saved_designs,
             download_group_page,
@@ -2797,9 +2340,6 @@ pub fn run() {
             clear_saved_design_cache,
             clear_all_saved_pages,
             clear_all_local_data,
-            install_browser_extension,
-            browser_extension_status,
-            open_browser_extension_manager,
             codex_mcp_status,
             codex_skill_path,
             open_codex_skill,

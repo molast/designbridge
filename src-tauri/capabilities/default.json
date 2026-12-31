@@ -9,8 +9,6 @@
     {
       "identifier": "opener:allow-open-path",
       "allow": [
-        { "path": "$APPDATA/browser-extension" },
-        { "path": "$APPDATA/browser-extension/**" },
         { "path": "$APPDATA/captures/**" }
       ]
     }
